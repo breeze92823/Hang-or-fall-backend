@@ -1,4 +1,4 @@
-// The pipe network of one hall as a graph: built from the plain data in mazes.js,
+// The pipe network of one hall as a graph: built from the plain data in stages/NN.js,
 // used by the player's hanging controller, the pipe meshes, the server's movement
 // checks, the monsters' pipe trips and the maze checker.
 import { HALL } from './layout.js'

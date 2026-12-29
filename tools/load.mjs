@@ -2,9 +2,7 @@
 // fills rooms with players that climb the real route, and reports bandwidth, CPU and memory.
 import { spawn, execFileSync } from 'node:child_process'
 import { Client } from '@colyseus/sdk'
-import { MAZES } from '../build/shared/mazes.js'
-import { placeOk } from '../build/guard.js'
-import { hallOf } from '../build/shared/layout.js'
+import { placeOf, placeOk } from '../build/guard.js'
 import { packPose } from '../build/shared/protocol.js'
 import { HANG, POSE_HZ, ST } from '../build/shared/rules.js'
 
@@ -27,8 +25,8 @@ for (let i = 0; ; i++) {
   }
   await new Promise((r) => setTimeout(r, 250))
 }
-const maze = MAZES[0]
-const hall = hallOf(0)
+const place = await placeOf(1)
+const { maze, hall } = place.layout
 const pts = maze.route.map((n) => maze.nodes[n]).map(([x, z, y]) => ({ x, y: y - HANG.reach, z: z + hall.z0 }))
 const bots = []
 let down = 0
@@ -71,7 +69,7 @@ const step = (b) => {
   if (d < 0.05) b.seg = b.seg + 1 < pts.length ? b.seg + 1 : b.seg
   else (b.at.x += ((to.x - b.at.x) / d) * m), (b.at.z += ((to.z - b.at.z) / d) * m)
   b.at.y = to.y
-  b.room.send('p', packPose(b.at, 0, placeOk(b.at, ST.hang) ? ST.hang : ST.air, 2.9))
+  b.room.send('p', packPose(b.at, 0, placeOk(b.at, ST.hang, place) ? ST.hang : ST.air, 2.9))
 }
 const timers = bots.map((b, i) => setTimeout(() => (b.timer = setInterval(() => step(b), dt * 1000)), i * 13))
 await new Promise((r) => setTimeout(r, 16000))

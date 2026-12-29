@@ -20,6 +20,7 @@ export function installTestHooks(room: HallRoom) {
       s.guard.reset({ x, y, z }, Date.now());
       s.expect = { at: { x, y, z }, until: Date.now() + 1500 };
     }
+    if (m.stage) void (room as any).moveOn(m.stage);
     if (m.coins) {
       s.profile.add("coins", m.coins);
       client.send("coins", { total: s.profile.coins, lines: [] });

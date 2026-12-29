@@ -583,6 +583,11 @@ export class HallRoom extends Room<{ state: HallState }> {
       const hit: any = net.nearest(at.x, at.y + HANG.reach, at.z, 0.6, 0.6, 0.6);
       if (!hit) continue;
       const id = hit.pipe.id;
+      // At a joint nobody can tell which pipe they hold: in doubt it is the harmless one.
+      if (net.nearest(at.x, at.y + HANG.reach, at.z, 0.35, 0.35, 0.35, id)) {
+        s.burnt = s.still = 0;
+        continue;
+      }
       const safe = p.shield || now < s.hookUntil;
       if (rust.has(id)) {
         const r = this.rust.get(id) ?? this.rust.set(id, { held: 0, seen: now, until: 0 }).get(id)!;

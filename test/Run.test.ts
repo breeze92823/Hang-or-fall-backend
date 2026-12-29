@@ -335,7 +335,7 @@ describe("runs from the hub", () => {
     const { cs: [a, b] } = await open({ stage: w.n }, 2);
     const at = hold(room.place, w.list[0], 2.7);
     put(a, at, ST.hang);
-    const wait = async (s: number, step = 0.1) => { for (let t = 0; t < s; t += step) { room.stepHazards(step, Date.now()); } await sleep(20); };
+    const wait = async (s: number, step = 0.1) => { for (let t = 0; t < s; t += step) { room.stepHazards(step, Date.now()); } await sleep(120); };
     await wait(RUST.hold - 0.3);
     assert.equal(b.got(S2C.pipe).length, 0, "long enough to cross");
     await wait(0.5);
@@ -366,7 +366,8 @@ describe("runs from the hub", () => {
     assert.equal(ses(a).dropUntil, 0, "clipped on");
     ses(a).hookUntil = 0;
     for (let i = 0; i < 8; i++) room.stepHazards(0.1, blow);
-    await sleep(20);
+    assert.ok(ses(a).dropUntil > 0);
+    await sleep(150);
     assert.equal(a.got(S2C.slip).at(-1).why, "steam");
     assert.ok(STEAM.period - STEAM.on > 2);
   });
@@ -379,6 +380,13 @@ describe("runs from the hub", () => {
     for (let i = 0; i < 60; i++) room.stepHazards(0.1, Date.now());
     assert.equal(ses(a).dropUntil, 0);
     me(a).sp = 0;
+    // Resting at the joint next to the ice is resting on the other pipe.
+    const { net } = room.place;
+    const joint = [net.pipes[w.list[0]].A, net.pipes[w.list[0]].B].find((n: any) => n.pipes.length > 1)!;
+    put(a, { x: joint.x, y: joint.y - HANG.reach, z: joint.z }, ST.hang);
+    for (let i = 0; i < 60; i++) room.stepHazards(0.1, Date.now());
+    assert.equal(ses(a).dropUntil, 0, "a joint is safe");
+    put(a, hold(room.place, w.list[0], 2), ST.hang);
     for (let i = 0; i < (ICE.hold + 1.2) * 10; i++) room.stepHazards(0.1, Date.now());
     assert.ok(ses(a).dropUntil > 0);
   });
