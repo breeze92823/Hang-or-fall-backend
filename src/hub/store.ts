@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { Collection } from "mongodb";
 
 import { getPlayers, getTimes } from "../db.js";
-import { STAGE_COINS, cleared, countStars, highestCleared, totalStars } from "../shared/stages.js";
+import { TOWER, TRIAL_MODES, trialCoins, trialId, weekOf } from "../shared/tower.js";
+import { STAGE_COINS, cleared, countStars, highestCleared, stageOf, totalStars } from "../shared/stages.js";
 import { Profile } from "../profile.js";
 import { BOARD_REFRESH, BOARD_ROWS, DIFFICULTIES, blankSave, byId, escapeCoins, applied, SEASON } from "./shared/config.js";
 import { DEV } from "./env.js";
@@ -13,7 +14,7 @@ import { DEV } from "./env.js";
 // Coins are one number everywhere. Every change is one conditional database update: it only
 // lands when nobody changed the save meanwhile and the Coins are really there, so two servers,
 // two tabs or a double click can never spend twice.
-export type Save = ReturnType<typeof blankSave> & { tools: Record<string, number>; upgrades: Record<string, number>; escapes: Record<string, number>; stages: Record<string, StageSave>; styles: string[] };
+export type Save = ReturnType<typeof blankSave> & { tools: Record<string, number>; upgrades: Record<string, number>; escapes: Record<string, number>; stages: Record<string, StageSave>; styles: string[]; trials: string[] };
 export interface StageSave { s: number; b?: number; n: number } // stars (bits), best time in a standard run (ms), clears
 export interface HubDoc {
   _id: string;
@@ -25,6 +26,8 @@ export interface HubDoc {
   hubSecs?: number;
   hubStage?: number; // highest stage cleared
   hubStars?: number;
+  hubTower?: number; // highest floor in week hubTowerWeek
+  hubTowerWeek?: number;
   hubBest?: Record<string, number>; // stage 1, by difficulty and mode
   hubLast?: RunResult | null; // shown when the player is back in the hub
   runs?: number;
@@ -33,7 +36,9 @@ export interface HubDoc {
   caught?: number;
 }
 export interface RunResult {
-  result: "escaped" | "caught" | "left";
+  result: "escaped" | "caught" | "left" | "tower";
+  floor?: number; // tower
+  trial?: number; // coins of a world challenge won in this run
   map: string;
   stage: number;
   stars: number; // bits earned in this run
@@ -74,6 +79,8 @@ const memDoc = (id: string) => memory.get(id) ?? memory.set(id, { _id: id }).get
 function complete(raw?: Partial<Save>): Save {
   const s = { ...blankSave(), ...structuredClone(raw ?? {}) } as Save;
   s.stages = { ...s.stages };
+  s.trials = [...(s.trials ?? [])];
+  s.tower = { ...blankSave().tower, ...s.tower };
   s.styles = [...(s.styles ?? [])];
   s.wear = { ...blankSave().wear, ...s.wear };
   s.escapes = { ...blankSave().escapes, ...s.escapes };
@@ -135,10 +142,11 @@ export const addTime = (id: string, secs: number) =>
 
 // A run is over: progress, unlocks, coins and best times. Called by the run bridge only, never
 // from a client message. `paid` = coins the game already gave on the way.
-export async function finishRun(id: string, run: { map: string; stage: number; mode: string; difficulty: string; monsters: number }, r: { stars: number; escaped: boolean; result: RunResult["result"]; ms: number; paid: number; secs: number }, multiply = (n: number) => n) {
+export async function finishRun(id: string, run: { map: string; stage: number; mode: string; difficulty: string; monsters: number }, r: { size?: number; stars: number; escaped: boolean; result: RunResult["result"]; ms: number; paid: number; secs: number }, multiply = (n: number) => n) {
   let gained = 0;
   let best = false;
   let had = 0;
+  let trial = 0;
   const out = await update(id, (save, doc) => {
     const ok = applied(run);
     const set: Partial<HubDoc> = { hubSecs: (doc.hubSecs ?? 0) + Math.round(r.secs) };
@@ -155,6 +163,14 @@ export async function finishRun(id: string, run: { map: string; stage: number; m
       set.hubEscapes = (doc.hubEscapes ?? 0) + 1;
       const now = had | r.stars;
       gained = multiply(escapeCoins(run, save, first) + STAGE_COINS.star * (countStars(now) - countStars(had)));
+      // A finale in another mode: that world's challenge, once. Chained counts from two players on.
+      const q = stageOf(run.stage)!;
+      trial = 0;
+      if (q.finale && TRIAL_MODES.includes(run.mode) && (run.mode !== "chained" || (r.size ?? 1) > 1) && !save.trials.includes(trialId(q.world, run.mode))) {
+        save.trials.push(trialId(q.world, run.mode));
+        trial = multiply(trialCoins(q.world));
+        gained += trial;
+      }
       const std = run.mode === "standard" && r.ms > 0;
       if (std && !((old?.b ?? Infinity) <= r.ms)) best = true;
       save.stages[run.stage] = { s: now, n: (old?.n ?? 0) + 1, ...((best || old?.b) && { b: best ? Math.round(r.ms) : old!.b }) };
@@ -166,25 +182,44 @@ export async function finishRun(id: string, run: { map: string; stage: number; m
         set.hubBest = { ...doc.hubBest, [key]: Math.round(r.ms) };
       }
     }
-    set.hubLast = { result: r.result, map: run.map, stage: run.stage, stars: r.stars, had, mode: run.mode, difficulty: run.difficulty, monsters: run.monsters, coins: r.paid + gained, ms: r.escaped ? Math.round(r.ms) : 0, best };
+    set.hubLast = { result: r.result, map: run.map, stage: run.stage, stars: r.stars, had, mode: run.mode, difficulty: run.difficulty, monsters: run.monsters, coins: r.paid + gained, ...(trial && { trial }), ms: r.escaped ? Math.round(r.ms) : 0, best };
     return { coins: gained, set };
   });
   if (out.ok && best) await saveTime(id, run.stage, r.ms, out.doc.username ?? "Player").catch((e) => console.warn("[hub] time not saved", e));
-  return { ...out, gained, best, had };
+  return { ...out, gained, best, had, trial };
 }
+// The tower: each floor is written at once, so nothing is lost when somebody's phone dies.
+export async function towerFloor(id: string, floor: number, now = Date.now()) {
+  let isBest = false;
+  const out = await update(id, (save) => {
+    const week = weekOf(now);
+    if (save.tower.week !== week) save.tower = { ...save.tower, week, best: 0 };
+    isBest = floor > save.tower.best;
+    save.tower.best = Math.max(save.tower.best, floor);
+    save.tower.all = Math.max(save.tower.all, floor);
+    if (Date.now() < SEASON.ends) save.xp += TOWER.xp;
+    return { set: { hubTower: save.tower.best, hubTowerWeek: week } };
+  });
+  return { ...out, isBest };
+}
+export const towerOver = (id: string, floor: number, coins: number, secs: number, run: { difficulty: string; monsters: number }) =>
+  update(id, (save, doc) => {
+    save.runs++;
+    return { set: { hubSecs: (doc.hubSecs ?? 0) + Math.round(secs), hubLast: { result: "tower", floor, map: "", stage: 1, stars: 0, had: 0, mode: "standard", difficulty: run.difficulty, monsters: run.monsters, coins, ms: 0, best: floor > 0 && floor >= save.tower.best } } };
+  });
 export const markSeen = (id: string) => update(id, () => ({ set: { hubLast: null } }));
 
 // --- Boards: the real saves, read at most every half minute per server --------------------------------
 export type Row = [name: string, value: number];
-export interface Boards { played: Row[]; escapes: Row[]; stages: Row[]; stars: Row[] }
+export interface Boards { played: Row[]; escapes: Row[]; stages: Row[]; stars: Row[]; tower: Row[] }
 let cached: { at: number; data: Boards } | null = null;
 let indexed = false;
-async function top(field: string, dir: 1 | -1): Promise<Row[]> {
+async function top(field: string, dir: 1 | -1, only: Partial<HubDoc> = {}): Promise<Row[]> {
   const read = (d: HubDoc) => field.split(".").reduce<any>((o, k) => o?.[k], d) as number;
   const c = getPlayers() as unknown as Collection<HubDoc> | null;
   const list = c
-    ? await c.find({ [field]: { $gt: 0 }, movedTo: { $exists: false } } as any, { projection: { username: 1, [field]: 1 } }).sort({ [field]: dir }).limit(BOARD_ROWS).toArray()
-    : [...memory.values()].filter((d) => d._id.startsWith("dev:") && read(d) > 0).sort((a, b) => (read(a) - read(b)) * dir).slice(0, BOARD_ROWS);
+    ? await c.find({ [field]: { $gt: 0 }, ...only, movedTo: { $exists: false } } as any, { projection: { username: 1, [field]: 1 } }).sort({ [field]: dir }).limit(BOARD_ROWS).toArray()
+    : [...memory.values()].filter((d) => d._id.startsWith("dev:") && read(d) > 0 && Object.entries(only).every(([k, v]) => (d as any)[k] === v)).sort((a, b) => (read(a) - read(b)) * dir).slice(0, BOARD_ROWS);
   return list.map((d) => [d.username || "Player", read(d as HubDoc)]);
 }
 export async function boards(fresh = false): Promise<Boards> {
@@ -192,10 +227,11 @@ export async function boards(fresh = false): Promise<Boards> {
   const c = getPlayers();
   if (c && !indexed) {
     indexed = true;
-    for (const f of ["hubSecs", "hubEscapes", "hubStage", "hubStars"]) void (c as any).createIndex({ [f]: 1 }, { sparse: true }).catch(() => {});
+    for (const f of ["hubSecs", "hubEscapes", "hubStage", "hubStars", "hubTower"]) void (c as any).createIndex({ [f]: 1 }, { sparse: true }).catch(() => {});
   }
   const [played, escapes, stages, stars] = await Promise.all(["hubSecs", "hubEscapes", "hubStage", "hubStars"].map((f) => top(f, -1)));
-  cached = { at: Date.now(), data: { played, escapes, stages, stars } };
+  const tower = await top("hubTower", -1, { hubTowerWeek: weekOf(Date.now()) });
+  cached = { at: Date.now(), data: { played, escapes, stages, stars, tower } };
   return cached.data;
 }
 

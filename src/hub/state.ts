@@ -21,6 +21,7 @@ export class HubPad extends Schema {
   @type("uint8") st = 0; // protocol.js PAD
   @type("string") host = "";
   @type("uint8") stage = 1;
+  @type("boolean") tower = false;
   @type("string") mode = "standard";
   @type("string") difficulty = "easy";
   @type("uint8") monsters = 1;

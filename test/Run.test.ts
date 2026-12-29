@@ -14,6 +14,7 @@ import { S2C, dPos, packPose, qPos } from "../src/shared/protocol.js";
 import { ICE, RUST, SHUTTLE, STEAM, hazardTime, shuttleAt, steamPhase } from "../src/shared/hazards.js";
 import { CHAIN, FX, LIGHT, rulesOf } from "../src/shared/run.js";
 import { HANG, MS, ST } from "../src/shared/rules.js";
+import { TOWER, towerCoins, towerStage, trialCoins, weekOf } from "../src/shared/tower.js";
 import { throwPath } from "../src/tools.js";
 import { matchMaker } from "colyseus";
 import { sleep } from "./fakePlayers.js";
@@ -403,6 +404,61 @@ describe("runs from the hub", () => {
     const deep = STAGES.find((s) => s.monsters > 1)!;
     await open({ stage: deep.n, monsters: 1 });
     assert.equal(room.monsters.length, deep.monsters);
+  });
+
+  it("Endless Tower: floors go up, the caught come back, the run is booked once", async () => {
+    const { cs: [a, b], players } = await open({ tower: true }, 2);
+    assert.deepEqual([room.state.floor, room.place.n], [1, towerStage(weekOf(Date.now()), 1)]);
+    a.send("respawn", {});
+    a.send("vote", { go: "next" });
+    await sleep(30);
+    assert.equal(room.state.floor, 1);
+    me(b).st = ST.dead;
+    await finish(a);
+    room.tick(1 / 15);
+    assert.ok(room.state.go > 0 && room.state.go <= TOWER.rest, "everybody still up is done: a short rest");
+    room.voteUntil = Date.now() - 1;
+    room.tick(1 / 15);
+    await sleep(120);
+    assert.deepEqual([room.state.floor, room.place.n, me(b).st], [2, towerStage(room.week, 2), ST.ground]);
+    let doc: any = await load(players[0].id);
+    assert.deepEqual([doc.hub.tower.best, doc.hub.stages, a.got(S2C.coins).at(-1).lines[0].amount], [1, {}, towerCoins(1)]);
+    me(a).st = me(b).st = ST.dead;
+    room.tick(1 / 15);
+    await sleep(80);
+    assert.equal(a.got(S2C.over)[0].floor, 1);
+    doc = await load(players[0].id);
+    assert.deepEqual([doc.hubLast.result, doc.hubLast.floor, doc.hub.runs, doc.coins], ["tower", 1, 1, ses(a).profile.coins]);
+    a.send("vote", { go: "again" });
+    await sleep(100);
+    assert.deepEqual([room.state.floor, me(a).st], [1, ST.ground]);
+    await a.leave();
+    await sleep(60);
+    assert.equal((await load(players[0].id) as any).hub.runs, 2);
+  });
+
+  it("tower floors get deeper and are the same all week", () => {
+    const w = weekOf(Date.UTC(2026, 11, 29));
+    assert.equal(w, weekOf(Date.UTC(2027, 0, 3, 23)));
+    assert.equal(w + 1, weekOf(Date.UTC(2027, 0, 4)));
+    const list = Array.from({ length: 60 }, (_, i) => towerStage(w, i + 1));
+    assert.ok(list.every((n, i) => n >= 3 && n <= STAGES.length && n !== list[i - 1]));
+    assert.ok(list[0] <= 11 && Math.min(...list.slice(20)) > 30);
+  });
+
+  it("a finale in another mode is that world's challenge, paid once; Chained needs a team", async () => {
+    const finale = STAGES.find((q) => q.finale)!.n;
+    const one = await open({ stage: finale, mode: "chained" }, 1);
+    await finish(one.cs[0]);
+    assert.deepEqual(((await load(one.players[0].id)) as any).hub.trials, []);
+    const { cs: [a], players: [p] } = await open({ stage: finale, mode: "hyper" }, 1);
+    await finish(a);
+    const gained = a.got(S2C.clear).at(-1).gained;
+    assert.deepEqual(((await load(p.id)) as any).hub.trials, ["1:hyper"]);
+    a.send("vote", { go: "again" });
+    await sleep(80);
+    await finish(a);
+    assert.ok(gained - a.got(S2C.clear).at(-1).gained >= trialCoins(0), "the second time without the reward");
   });
 
   it("Red Light: green is free, moving on red costs the grip, standing still does not", async () => {

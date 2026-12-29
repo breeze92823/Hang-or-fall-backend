@@ -43,7 +43,7 @@ export class Pads {
     p.host = "";
     p.left = 0;
     this.draft[i] = null;
-    Object.assign(p, { st: PAD.empty, stage: DEFAULT_SETTINGS.stage, mode: DEFAULT_SETTINGS.mode, difficulty: DEFAULT_SETTINGS.difficulty, monsters: DEFAULT_SETTINGS.monsters, size: PADS[i].kind === "solo" ? 1 : PARTY.max });
+    Object.assign(p, { st: PAD.empty, tower: false, stage: DEFAULT_SETTINGS.stage, mode: DEFAULT_SETTINGS.mode, difficulty: DEFAULT_SETTINGS.difficulty, monsters: DEFAULT_SETTINGS.monsters, size: PADS[i].kind === "solo" ? 1 : PARTY.max });
   }
 
   // The player's position changed zones (-1 = none).

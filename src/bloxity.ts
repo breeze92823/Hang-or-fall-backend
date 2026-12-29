@@ -99,6 +99,8 @@ export const BADGES = [
   { key: "area2", name: "Deep Breath", description: "Clear the Deep Hall.", icon: "🕳️", rarity: "rare" },
   { key: "swift", name: "Monkey Business", description: "Clear Pillar Hall in under 4 minutes.", icon: "⚡", rarity: "epic" },
   { key: "untouched", name: "Never Fell", description: "Clear a stage from 1-2 on without touching the floor.", icon: "👑", rarity: "legendary" },
+  { key: "tower10", name: "Head for Heights", description: "Clear floor 10 of the Endless Tower.", icon: "🗼", rarity: "epic" },
+  { key: "allstars", name: "Every Last Star", description: "Collect all stars of all stages.", icon: "🌟", rarity: "legendary" },
   ...WORLDS.map((w, i) => ({ key: `world${i + 1}`, name: w.badge[0], description: `Clear the finale of ${w.title}.`, icon: w.badge[1], rarity: i < 2 ? "rare" : i < 5 ? "epic" : "legendary" })),
 ];
 const badgePath = (what: string) => `/v1/game-badges/hosted/${boxity.gameId}/${what}`;

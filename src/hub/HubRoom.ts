@@ -181,7 +181,7 @@ export class HubRoom extends Room<{ state: HubState }> {
       return { seat: randomUUID(), id: s.id, name: this.state.players.get(sid)?.name ?? "Player", loadout: save.loadout, uses: Object.fromEntries(save.loadout.map((t) => [t, save.tools[t] ?? 0])), upgrades: save.upgrades, style: Object.values(save.wear).filter(Boolean).join(" ") };
     }));
     const run: RunConfig = {
-      runId: randomUUID(), kind: pad.size === 1 ? "solo" : "party", map: worldOf(pad.stage).id, stage: pad.stage, mode: pad.mode, difficulty: pad.difficulty, monsters: pad.monsters,
+      runId: randomUUID(), kind: pad.size === 1 ? "solo" : "party", map: worldOf(pad.stage).id, stage: pad.stage, tower: pad.tower, mode: pad.mode, difficulty: pad.difficulty, monsters: pad.monsters,
       partyId: `${this.roomId}:${index}`, partySize: members.length, host: this.state.players.get(pad.host)?.name ?? players[0].name, players,
     };
     const roomId = await openRun(run);

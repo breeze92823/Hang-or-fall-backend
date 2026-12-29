@@ -47,6 +47,7 @@ export const HallState = schema(
     players: t.map(PlayerState), // by sessionId
     monsters: t.array(MonsterState),
     stage: t.uint8().default(1),
+    floor: t.uint16().default(0), // Endless Tower, 0 = a normal run
     go: t.uint8().default(0), // s until the team moves on, 0 = not decided
     light: t.uint8().default(0), // LIGHT in shared/run.js, 0 = no lights in this run
     t: t.uint16().default(0), // the server's clock for the monsters' positions

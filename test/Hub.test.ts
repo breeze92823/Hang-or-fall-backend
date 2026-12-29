@@ -103,7 +103,9 @@ describe("hub", () => {
     });
     it("cleans party settings and unlocks modes and Hard", () => {
       const s: any = blankSave();
-      assert.deepEqual(cleanSettings({ map: "x", mode: "hyper", difficulty: "hard", size: 99, monsters: 0, stage: 77 }, s), { stage: 1, map: "pillars", mode: "standard", difficulty: "easy", size: 6, monsters: 1 });
+      assert.deepEqual(cleanSettings({ map: "x", mode: "hyper", difficulty: "hard", size: 99, monsters: 0, stage: 77 }, s), { stage: 1, map: "pillars", mode: "standard", difficulty: "easy", size: 6, monsters: 1, tower: false });
+      assert.equal(cleanSettings({ tower: true }, s).tower, false, "opens after stage 2-6");
+      assert.equal(cleanSettings({ tower: true, mode: "hyper" }, { ...s, stages: { 12: { s: 1, n: 1 } } }).tower, true);
       assert.equal(cleanSettings({ stage: 2 }, s).stage, 1, "locked");
       s.stages[1] = { s: 1, n: 1 };
       assert.deepEqual([cleanSettings({ stage: 2 }, s).stage, cleanSettings({ stage: 1 }, s).stage, cleanSettings({}, s).stage], [2, 1, 2]);

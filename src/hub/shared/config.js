@@ -6,6 +6,7 @@
 // Everything costs Coins earned by playing. Nothing here may ever be sold for Gems, Robux or
 // real money (see CLAUDE.md).
 import { STAGES, WORLDS, nextStage, stageCoins, stageOf, stageUnlocked, worldOf } from '../../shared/stages.js'
+import { towerOpen } from '../../shared/tower.js'
 
 export const HUB_ROOM = 'hub'
 export const HUB_MAX_CLIENTS = 10 // players per hub room; one more opens another room
@@ -26,7 +27,7 @@ export const DIFFICULTIES = [
 export const MONSTERS = { min: 1, max: 3, def: 1, coins: { 1: 1, 2: 1.35, 3: 1.75 } } // coins = reward multiplier
 export const PARTY = {
   min: 1, max: 6, def: 4, // 1 = alone, but with a stage, mode and difficulty of your choice
-  createSeconds: 15, // then the party is created with the settings chosen so far
+  createSeconds: 25, // then the party is created with the settings chosen so far
   waitSeconds: 20, // waiting for others before the countdown
   joinExtend: 8, // somebody joining leaves at least this long
   startSeconds: 3,
@@ -34,7 +35,7 @@ export const PARTY = {
   resetSeconds: 1.5, // the pad stays closed this long after a launch
 }
 export const SOLO = { seconds: 3, mode: 'standard', difficulty: 'easy', monsters: 1 }
-export const DEFAULT_SETTINGS = { stage: 1, map: WORLDS[0].id, mode: 'standard', difficulty: 'easy', size: PARTY.def, monsters: MONSTERS.def }
+export const DEFAULT_SETTINGS = { stage: 1, map: WORLDS[0].id, mode: 'standard', difficulty: 'easy', size: PARTY.def, monsters: MONSTERS.def, tower: false }
 
 // What the gameplay really does today. A choice that is not listed here still launches (as a
 // standard run) but is marked "not in the game yet", pays no bonus and sets no Best Time, so
@@ -132,6 +133,7 @@ export const HUB_BOARDS = [
   { id: 'hub_escapes', label: 'Most escapes', order: 'desc', mode: 'latest', format: 'number', reset: 'none' },
   { id: 'hub_minutes', label: 'Most minutes played', order: 'desc', mode: 'latest', format: 'number', reset: 'none' },
   // One stage only, so the times can be compared. Times of every stage: the board in the hall.
+  { id: 'tower_floor', label: 'Endless Tower: highest floor', order: 'desc', mode: 'best', format: 'number', reset: 'weekly' },
   { id: 'hub_best_easy', label: 'Stage 1-1: Easy', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
   { id: 'hub_best_normal', label: 'Stage 1-1: Normal', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
   { id: 'hub_best_hard', label: 'Stage 1-1: Hard', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
@@ -152,7 +154,7 @@ export const upgradeValue = (id, level = 0) => byId(UPGRADES, id).values[Math.ma
 export const upgradePrice = (level) => UPGRADE_PRICES[level] ?? null // price of the step after `level`
 export const toolText = (tool, upgrades = {}) => tool.text.replace('{boots}', upgradeValue('silent', upgrades.silent)).replace('{hook}', upgradeValue('hold', upgrades.hold))
 
-export const blankSave = () => ({ tools: { pebbles: 5 }, loadout: ['pebbles'], slots: LOADOUT.open, upgrades: {}, cash2: false, stages: {}, styles: [], wear: { grip: '', rope: '', finish: '' }, escapes: { easy: 0, normal: 0, hard: 0 }, runs: 0, giftDay: -1, giftStreak: 0, xp: 0, tier: 0, season: SEASON.id })
+export const blankSave = () => ({ tools: { pebbles: 5 }, loadout: ['pebbles'], slots: LOADOUT.open, upgrades: {}, cash2: false, stages: {}, trials: [], tower: { week: 0, best: 0, all: 0 }, styles: [], wear: { grip: '', rope: '', finish: '' }, escapes: { easy: 0, normal: 0, hard: 0 }, runs: 0, giftDay: -1, giftStreak: 0, xp: 0, tier: 0, season: SEASON.id })
 export const totalEscapes = (save) => Object.values(save.escapes).reduce((a, b) => a + b, 0)
 export const modeUnlocked = (save, id) => { const m = byId(MODES, id); return !!m && totalEscapes(save) >= m.needs }
 export const difficultyUnlocked = (save, id) => { const d = byId(DIFFICULTIES, id); return !!d && (!d.needs || (save.escapes[d.needs.difficulty] ?? 0) >= d.needs.escapes) }
@@ -168,6 +170,7 @@ export function cleanSettings(raw, save) {
   if (difficultyUnlocked(save, raw.difficulty)) s.difficulty = raw.difficulty
   if (Number.isInteger(raw.size)) s.size = Math.max(PARTY.min, Math.min(PARTY.max, raw.size))
   if (Number.isInteger(raw.monsters)) s.monsters = Math.max(MONSTERS.min, Math.min(MONSTERS.max, raw.monsters))
+  if (raw.tower === true && towerOpen(save)) Object.assign(s, { tower: true, mode: 'standard' })
   s.monsters = Math.max(s.monsters, stageOf(s.stage).monsters ?? 1)
   return s
 }

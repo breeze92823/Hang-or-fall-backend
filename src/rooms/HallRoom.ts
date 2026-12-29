@@ -4,9 +4,10 @@ import { AVATAR_MAX_LEN, DRAIN_MS, EMOTE_ID, MAX_MESSAGES_PER_SECOND, NAME_MAX, 
 import { awardBadge, knob, knobValues, onKnobs, ownedBadges, reportScore, reportStats, reward, verifyReward, verifyToken, type Identity } from "../bloxity.js";
 import { Guard, placeOf, type Place, type Vec } from "../guard.js";
 import { closeRun, endRun, knownRun, type RunConfig, type RunPlayer } from "../hub/runs.js";
-import { load as loadSave, update as updateSave } from "../hub/store.js";
+import { load as loadSave, towerFloor, towerOver, update as updateSave } from "../hub/store.js";
 import { TOOLS, TOOL_VALUES, upgradeValue } from "../hub/shared/config.js";
 import { ICE, RUST, STEAM, hazardTime, steamPhase } from "../shared/hazards.js";
+import { TOWER, towerCoins, towerStage, weekOf } from "../shared/tower.js";
 import { CHAIN, FX, LIGHT, STUD, TOOL, VOTE, VOTE_SECONDS, rulesOf } from "../shared/run.js";
 import { STEP, throwPath } from "../tools.js";
 import { Monster, type Prey } from "../monsters.js";
@@ -101,6 +102,8 @@ export class HallRoom extends Room<{ state: HallState }> {
   run: RunConfig | null = null;
   rules = rulesOf(null);
   place!: Place; // the hall being played
+  private week = weekOf(Date.now()); // a tower keeps its week, also past midnight
+  private towerOver = false;
   private voteUntil = 0;
   private moving = false;
   private noises: { at: number; x: number; z: number; range: number; lure: number }[] = [];
@@ -113,7 +116,8 @@ export class HallRoom extends Room<{ state: HallState }> {
   async onCreate(options: { run?: RunConfig } = {}) {
     this.run = knownRun(options?.run);
     this.rules = rulesOf(this.run);
-    await this.setStage(this.run?.stage ?? 1);
+    if (this.run?.tower) this.state.floor = 1;
+    await this.setStage(this.run?.tower ? towerStage(this.week, 1) : this.run?.stage ?? 1);
     if (this.run) {
       // The seats are the limit (onAuth). A few more connections, so that a player whose old
       // connection has not been noticed as dead yet gets in again.
@@ -158,6 +162,11 @@ export class HallRoom extends Room<{ state: HallState }> {
   // --- After a clear: the team decides together ------------------------------------------------
   private vote(client: Client, go: unknown) {
     const p = this.state.players.get(client.sessionId);
+    if (this.state.floor) {
+      // The tower is over: once more from the first floor.
+      if (go === "again" && this.towerOver) void this.climb(1);
+      return;
+    }
     if (!p?.done || this.moving) return;
     if (go === "next" && !this.nextOpen()) return client.send(S2C.notice, { text: "The next stage is still locked." });
     p.vote = go === "next" ? VOTE.next : go === "again" ? VOTE.again : 0;
@@ -184,14 +193,80 @@ export class HallRoom extends Room<{ state: HallState }> {
     const next = votes.filter((p) => p.vote === VOTE.next).length;
     void this.moveOn(next * 2 >= votes.length && this.nextOpen() ? this.place.n + 1 : this.place.n);
   }
+  // --- Endless Tower (shared/tower.js) ----------------------------------------------------------------------
+  private stepTower(now: number) {
+    if (this.moving || this.towerOver) return;
+    const here = [...this.state.players.values()].filter((p) => !p.away);
+    if (!here.length) return;
+    const up = here.filter((p) => p.st !== ST.dead && p.st !== ST.caught);
+    if (!up.length) {
+      if (here.every((p) => p.st === ST.dead)) void this.endTower();
+      return;
+    }
+    const done = up.filter((p) => p.done).length;
+    if (!done) {
+      this.voteUntil = 0;
+      if (this.state.go) this.state.go = 0;
+      return;
+    }
+    // The first one up starts the clock; when all are up it is only a short rest.
+    this.voteUntil ||= now + TOWER.hurry * 1000;
+    if (done === up.length) this.voteUntil = Math.min(this.voteUntil, now + TOWER.rest * 1000);
+    const left = Math.max(0, Math.ceil((this.voteUntil - now) / 1000));
+    if (left) {
+      if (this.state.go !== left) this.state.go = left;
+    } else void this.climb(this.state.floor + 1);
+  }
+  private async climb(floor: number) {
+    if (this.moving) return;
+    if (floor === 1) for (const s of this.sessions.values()) this.startAttempt(s);
+    this.towerOver = false;
+    this.state.floor = floor;
+    await this.moveOn(towerStage(this.week, floor));
+  }
+  private async endTower() {
+    this.towerOver = true;
+    const floor = this.state.floor - 1; // floors cleared
+    for (const s of this.sessions.values()) {
+      const best = await this.closeTower(s);
+      s.client.send(S2C.over, { floor, best, isBest: floor > 0 && floor >= best });
+    }
+  }
+  // Books the tower run of one player, once. Returns their best floor of the week.
+  private async closeTower(s: Session): Promise<number> {
+    const a = s.attempt;
+    const id = this.saveId(s);
+    if (a.done || !id || !this.run) return 0;
+    a.done = true;
+    const earned = s.profile.coins - a.coins;
+    a.coins = s.profile.coins;
+    try {
+      if (!s.profile.id && earned) await updateSave(id, (_save, doc) => ({ coins: Math.max(-(doc.coins ?? 0), earned) }));
+      const out = await towerOver(id, this.state.floor - 1, Math.max(0, earned), (Date.now() - a.start) / 1000, this.run);
+      return (out.doc.hub as any).tower.best;
+    } catch (err) {
+      console.warn("[room] tower result not saved", err);
+      return 0;
+    }
+  }
+  private clearFloor(client: Client, s: Session) {
+    const floor = this.state.floor;
+    this.pay(s, [{ text: `Floor ${floor}`, amount: reward(towerCoins(floor)) }]);
+    client.send(S2C.clear, { stage: this.place.n, floor, ms: Date.now() - s.runStart, stars: 0, had: 0, gained: 0, best: false, next: null });
+    reportScore(s.profile.id, "tower_floor", floor);
+    if (floor >= 10) this.badge(s, "tower10");
+    const id = this.saveId(s);
+    if (id) void towerFloor(id, floor).catch((e) => console.warn("[room] floor not saved", e));
+  }
+
   private async moveOn(n: number) {
     if (this.moving) return;
     this.moving = true;
     try {
       for (const r of [...this.rescues.values()]) this.endRescue(r, "left");
-      await Promise.all([...this.sessions.values()].map((s) => this.endAttempt(s, s.attempt.caught ? "caught" : "left")));
+      if (!this.state.floor) await Promise.all([...this.sessions.values()].map((s) => this.endAttempt(s, s.attempt.caught ? "caught" : "left")));
       await this.setStage(n);
-      this.broadcast(S2C.stage, { n, now: Date.now() });
+      this.broadcast(S2C.stage, { n, floor: this.state.floor, now: Date.now() });
       for (const [id, s] of this.sessions) {
         s.guard.at = this.place;
         s.nextOpen = false;
@@ -259,7 +334,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     p.style = seat?.style ?? "";
     if (seat) s.uses = this.seatUses.get(seat.seat!) ?? s.uses;
     client.send(S2C.knobs, knobValues());
-    client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, stage: this.place.n, now: Date.now(), broken: this.brokenPipes(), hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
+    client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, stage: this.place.n, floor: this.state.floor, now: Date.now(), broken: this.brokenPipes(), hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
     void this.setIdentity(client, auth ?? { id: "", name: "", carriedFrom: [] });
   }
 
@@ -285,11 +360,11 @@ export class HallRoom extends Room<{ state: HallState }> {
     client.send(S2C.profile, s.profile.view());
     if (s.missed) {
       s.missed = false;
-      client.send(S2C.stage, { n: this.place.n, now: Date.now() });
+      client.send(S2C.stage, { n: this.place.n, floor: this.state.floor, now: Date.now() });
       const at = this.posOf(p);
       return client.send(S2C.spawned, { x: at.x, y: 0, z: at.z, revived: false, shield: 0 });
     }
-    if (p.st === ST.dead) client.send(S2C.dead, { revive: s.revives < REVIVE.perRun });
+    if (p.st === ST.dead) client.send(S2C.dead, { revive: !this.state.floor && s.revives < REVIVE.perRun, tower: !!this.state.floor });
   }
 
   onLeave(client: Client) {
@@ -300,6 +375,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     if (this.run && !this.sessions.size) this.waitForTeam(SEAT_KEEP_SECONDS);
     if (s) {
       this.report(s);
+      if (this.state.floor) return this.closeTower(s).then(() => s.profile.flush());
       return this.endAttempt(s, s.attempt.caught ? "caught" : "left").then(() => s.profile.flush());
     }
   }
@@ -377,7 +453,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     return /^(dev|guest):/.test(s.seat.id) || s.seat.id === s.profile.id ? s.seat.id : "";
   }
   // Reports one attempt (from the starting room until escape, or leaving) to the hub.
-  private async endAttempt(s: Session, result: "escaped" | "caught" | "left", ms = 0, stars = 0): Promise<{ gained: number; best: boolean; had: number; save: any } | null> {
+  private async endAttempt(s: Session, result: "escaped" | "caught" | "left", ms = 0, stars = 0): Promise<{ gained: number; best: boolean; had: number; trial: number; save: any } | null> {
     const a = s.attempt;
     const id = this.saveId(s);
     if (a.done || !this.run || !id) return null;
@@ -391,7 +467,7 @@ export class HallRoom extends Room<{ state: HallState }> {
       if (!out?.ok) return null;
       s.profile.doc.coins = s.profile.coins + out.gained; // already in the database
       a.coins = s.profile.coins;
-      return { gained: out.gained, best: out.best, had: out.had, save: out.doc.hub };
+      return { gained: out.gained, best: out.best, had: out.had, trial: out.trial ?? 0, save: out.doc.hub };
     } catch (err) {
       console.warn("[room] run result not saved", err);
       return null;
@@ -724,6 +800,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     // Dead: back to the start. Alive (portal menu "Reset character"): the same, whenever they like.
     [C2S.respawn]: (client: Client) => {
       const p = this.state.players.get(client.sessionId);
+      if (this.state.floor) return; // nobody starts over in the tower
       if (p && p.st !== ST.caught) this.restart(client.sessionId);
     },
 
@@ -741,7 +818,7 @@ export class HallRoom extends Room<{ state: HallState }> {
         s.bankedRevive = true;
         return client.send(S2C.revive, { ok: false, reason: "banked" });
       }
-      if (s.revives >= REVIVE.perRun) return client.send(S2C.revive, { ok: false, reason: "limit" });
+      if (this.state.floor || s.revives >= REVIVE.perRun) return client.send(S2C.revive, { ok: false, reason: "limit" });
       this.revive(client.sessionId);
     },
 
@@ -830,6 +907,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     const stars = starsFor(n, ms, s.touchedFloor);
     const p = this.state.players.get(client.sessionId)!;
     s.finished = p.done = true;
+    if (this.state.floor) return this.clearFloor(client, s);
     const d = s.profile;
     d.add("areas", 1);
     d.add("runs", 1);
@@ -852,10 +930,11 @@ export class HallRoom extends Room<{ state: HallState }> {
     else void this.endAttempt(s, "escaped", ms, stars).then((out) => {
       if (this.place.n !== n) return;
       const next = n < LAST_STAGE ? n + 1 : 0;
+      if (out && totalStars(out.save) >= LAST_STAGE * 3) this.badge(s, "allstars");
       if (out) reportScore(d.id, "hub_stage", highestCleared(out.save));
       s.nextOpen = !!next && !!out && stageUnlocked(out.save, next);
       client.send(S2C.clear, { stage: n, ms, stars, had: out?.had ?? 0, gained: out?.gained ?? 0, best: !!out?.best, next: next ? { n: next, ok: s.nextOpen, need: out ? Math.max(0, starsNeeded(next) - totalStars(out.save)) : 0 } : null });
-      if (out?.gained) client.send(S2C.coins, { total: s.profile.coins, lines: [{ text: `Stage ${stageOf(n)!.code}`, amount: out.gained }] });
+      if (out?.gained) client.send(S2C.coins, { total: s.profile.coins, lines: [{ text: `Stage ${stageOf(n)!.code}`, amount: out.gained - out.trial }, ...(out.trial ? [{ text: "World challenge!", amount: out.trial }] : [])] });
     });
     this.report(s);
   }
@@ -1067,8 +1146,8 @@ export class HallRoom extends Room<{ state: HallState }> {
       if (s.breakAt && now > s.breakUntil) this.endBreak(p, s);
       if (p.st === ST.caught && s.deadAt && now >= s.deadAt) {
         p.st = ST.dead;
-        if (s.bankedRevive && s.revives < REVIVE.perRun) this.revive(id);
-        else s.client.send(S2C.dead, { revive: s.revives < REVIVE.perRun });
+        if (!this.state.floor && s.bankedRevive && s.revives < REVIVE.perRun) this.revive(id);
+        else s.client.send(S2C.dead, { revive: !this.state.floor && s.revives < REVIVE.perRun, tower: !!this.state.floor });
       }
       const at = this.posOf(p);
       if (at.z < ROOM.depth / 2) near = true;
@@ -1090,7 +1169,8 @@ export class HallRoom extends Room<{ state: HallState }> {
     this.stepHazards(dt, now);
     this.stepRescues(dt);
     this.stepModes(now);
-    if (this.run) this.countVotes(now);
+    if (this.state.floor) this.stepTower(now);
+    else if (this.run) this.countVotes(now);
     void MS, dYaw, this.draining;
   }
 }

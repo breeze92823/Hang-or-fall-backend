@@ -30,6 +30,7 @@ export interface RunConfig {
   kind: "solo" | "party";
   map: string; // world
   stage: number; // where the team starts; it may go on from there
+  tower?: boolean;
   mode: string;
   difficulty: string;
   monsters: number;
@@ -80,7 +81,7 @@ export async function endRun(runId: string, playerId: string, r: RunReport) {
   const player = run?.players.find((p) => p.id === playerId);
   if (!run || !player) return null;
   const seconds = Math.max(0, Math.min(6 * 3600, Number(r.seconds) || 0));
-  const out = await finishRun(playerId, { ...run, stage: r.stage, map: worldOf(r.stage).id }, { stars: r.stars, escaped: r.result === "escaped", result: r.result, ms: Number(r.ms) || 0, paid: Math.max(0, Math.round(Number(r.coins) || 0)), secs: seconds }, reward);
+  const out = await finishRun(playerId, { ...run, stage: r.stage, map: worldOf(r.stage).id }, { size: run.partySize, stars: r.stars, escaped: r.result === "escaped", result: r.result, ms: Number(r.ms) || 0, paid: Math.max(0, Math.round(Number(r.coins) || 0)), secs: seconds }, reward);
   if (out.ok) reportRun(playerId, out.doc, { ...run, stage: r.stage }, out.best ? r.ms : 0);
   else console.warn("[hub] run result not saved", playerId, out.reason);
   return out;
