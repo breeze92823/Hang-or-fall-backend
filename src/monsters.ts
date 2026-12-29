@@ -1,7 +1,7 @@
-import { HALL, gridZ, hallOf, inPit, pillarsOf, pitEnd, pitStart, laddersOf } from "./shared/layout.js";
+import { HALL, gridZ, pillarsOf, pitEnd, pitStart, laddersOf } from "./shared/layout.js";
 import { pillarHit } from "./shared/pipes.js";
 import { HANG, MONSTER as M, MS, ST } from "./shared/rules.js";
-import { nets as plainNets, type Vec } from "./guard.js";
+import type { Place, Vec } from "./guard.js";
 
 // What a monster needs to know about a player.
 export interface Prey extends Vec {
@@ -19,6 +19,7 @@ const HANG_BODY = 1.25; // the body's middle hangs this far under the pipe
 
 // One monster. All decisions are made here; clients only draw the result.
 export class Monster {
+  readonly area = 0; // one hall per room
   x = 0;
   y = F;
   z = 0;
@@ -49,12 +50,12 @@ export class Monster {
   private immuneFor = 0;
   private linger = M.investigateTime; // how long it searches the place of a noise
 
-  constructor(readonly area: number, readonly index: number, private rule = { speed: 1, sight: 1, hear: 1 }, private nets = plainNets) {
-    this.hall = hallOf(area);
+  constructor(private place: Place, readonly index: number, private rule = { speed: 1, sight: 1, hear: 1 }) {
+    this.hall = place.layout.hall;
     this.pillars = pillarsOf(this.hall);
-    const z = this.hall.z0 + (index % 2 ? gridZ(HALL.rows - 4) : gridZ(1)) - 2.7;
+    const z = this.hall.z0 + (index % 2 ? gridZ(this.hall.rows - 4) : gridZ(1)) - 2.7;
     this.x = index % 2 ? 11 : index ? -16 : 3;
-    this.z = index === 2 ? this.hall.z0 + gridZ(8) - 2.7 : z;
+    this.z = index === 2 ? this.hall.z0 + gridZ(Math.floor(this.hall.rows / 2) - 1) - 2.7 : z;
     this.newPatrol();
   }
 
@@ -90,7 +91,7 @@ export class Monster {
   }
 
   private sees(p: Prey): boolean {
-    if (p.safe || p.y > -3.2 || !inPit(p.x, p.z)) return false;
+    if (p.safe || p.y > -3.2 || !this.place.layout.inPit(p.x, p.z)) return false;
     const dx = p.x - this.x;
     const dz = p.z - this.z;
     const d = Math.hypot(dx, dz);
@@ -157,7 +158,7 @@ export class Monster {
     } else if (this.state === MS.chase) {
       const t = prey.find((p) => p.id === this.target);
       // Out of reach (climbed out, rescued, safe): give up at once. Hidden: search a while.
-      if (!t || t.safe || t.y > -3.2 || !inPit(t.x, t.z)) {
+      if (!t || t.safe || t.y > -3.2 || !this.place.layout.inPit(t.x, t.z)) {
         this.target = "";
         this.set(MS.investigate);
         this.wait = 0;
@@ -197,7 +198,7 @@ export class Monster {
 
     // Touching is catching.
     for (const p of prey) {
-      if (p.safe || !inPit(p.x, p.z)) continue;
+      if (p.safe || !this.place.layout.inPit(p.x, p.z)) continue;
       if (p.y - F > 1.9 || Math.hypot(p.x - this.x, p.z - this.z) > M.catchRange) continue;
       return this.catch(p);
     }
@@ -333,7 +334,7 @@ export class Monster {
   // --- Pipe trips ----------------------------------------------------------------------------------
   // Picks a pipe that ends in a pillar nearby and walks to its foot.
   private planTrip(): boolean {
-    const net = this.nets[this.area];
+    const net = this.place.net;
     const list = net.nodes.filter((n: any) => n.type === "p" && Math.hypot(n.x - this.x, n.z - this.z) < 26);
     if (!list.length) {
       this.tripIn = 6;
@@ -356,7 +357,7 @@ export class Monster {
   }
 
   private pipeStep(dt: number, prey: Prey[]): string {
-    const net = this.nets[this.area];
+    const net = this.place.net;
     this.speed = 0;
     if (this.state === MS.warn) {
       if (this.timer > M.warnTime) this.set(MS.climb);
@@ -424,7 +425,7 @@ export class Monster {
   private grabFromPipe(prey: Prey[]): string {
     const body = this.y - HANG_BODY;
     for (const p of prey) {
-      if (p.safe || !inPit(p.x, p.z)) continue;
+      if (p.safe || !this.place.layout.inPit(p.x, p.z)) continue;
       const other = p.y + (p.st === ST.hang || p.st === ST.rescuer ? HANG.reach - 0.9 : 0.9);
       if (Math.abs(other - body) > 1.6 || Math.hypot(p.x - this.x, p.z - this.z) > M.pipeCatchRange) continue;
       return this.catch(p);

@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, PARTY, SOLO, cleanSettings } from "./shared/config.js";
+import { nextStage } from "../shared/stages.js";
 import { PADS } from "./shared/layout.js";
 import { PAD } from "./shared/protocol.js";
 import type { HubPad, HubState } from "./state.js";
@@ -42,7 +43,7 @@ export class Pads {
     p.host = "";
     p.left = 0;
     this.draft[i] = null;
-    Object.assign(p, { st: PAD.empty, map: DEFAULT_SETTINGS.map, mode: DEFAULT_SETTINGS.mode, difficulty: DEFAULT_SETTINGS.difficulty, monsters: DEFAULT_SETTINGS.monsters, size: PADS[i].kind === "solo" ? 1 : PARTY.max });
+    Object.assign(p, { st: PAD.empty, stage: DEFAULT_SETTINGS.stage, mode: DEFAULT_SETTINGS.mode, difficulty: DEFAULT_SETTINGS.difficulty, monsters: DEFAULT_SETTINGS.monsters, size: PADS[i].kind === "solo" ? 1 : PARTY.max });
   }
 
   // The player's position changed zones (-1 = none).
@@ -61,7 +62,7 @@ export class Pads {
     if (this.blocked.has(id) || this.state.players.get(id)?.away) return;
     if (PADS[i].kind === "solo") {
       if (p.st !== PAD.empty) return this.hooks.notice(id, "Somebody is about to start here. One moment!");
-      Object.assign(p, { host: id, map: SOLO.map, mode: SOLO.mode, difficulty: SOLO.difficulty, monsters: SOLO.monsters, size: 1, st: PAD.starting });
+      Object.assign(p, { host: id, stage: nextStage(this.hooks.save(id)), mode: SOLO.mode, difficulty: SOLO.difficulty, monsters: SOLO.monsters, size: 1, st: PAD.starting });
       this.join(id, i);
       return this.clock(i, SOLO.seconds, now);
     }
@@ -130,7 +131,9 @@ export class Pads {
     const i = this.state.players.get(id)?.pad ?? -1;
     if (i < 0 || this.pad(i).st !== PAD.creating || this.pad(i).host !== id) return false; // also a second press
     const p = this.pad(i);
-    Object.assign(p, cleanSettings(settings, this.hooks.save(id)), { st: PAD.waiting });
+    const { map, ...clean } = cleanSettings(settings, this.hooks.save(id));
+    void map; // follows from the stage
+    Object.assign(p, clean, { st: PAD.waiting });
     this.clock(i, PARTY.waitSeconds, now);
     this.hooks.closeCreate(id, "created");
     this.hooks.created?.(i);

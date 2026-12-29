@@ -42,5 +42,8 @@ export const TOOL = {
   rope: { quiet: 1 },
   hook: { quiet: 1 },
 }
+// After a clear: once half of the team wants to go on, the others have this long to finish.
+export const VOTE_SECONDS = 60
+export const VOTE = { next: 1, again: 2 }
 // Bits of PlayerState.fx
 export const FX = { boots: 1, hook: 2 }

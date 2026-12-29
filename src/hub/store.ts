@@ -3,16 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Collection } from "mongodb";
 
-import { getPlayers } from "../db.js";
+import { getPlayers, getTimes } from "../db.js";
+import { STAGE_COINS, cleared, countStars, highestCleared, totalStars } from "../shared/stages.js";
 import { Profile } from "../profile.js";
-import { BOARD_REFRESH, BOARD_ROWS, DIFFICULTIES, MODES, blankSave, byId, escapeCoins, applied, SEASON } from "./shared/config.js";
+import { BOARD_REFRESH, BOARD_ROWS, DIFFICULTIES, blankSave, byId, escapeCoins, applied, SEASON } from "./shared/config.js";
 import { DEV } from "./env.js";
 
 // The hub's part of a player's save lives in the same document as the run progress (db.ts), so
 // Coins are one number everywhere. Every change is one conditional database update: it only
 // lands when nobody changed the save meanwhile and the Coins are really there, so two servers,
 // two tabs or a double click can never spend twice.
-export type Save = ReturnType<typeof blankSave> & { tools: Record<string, number>; upgrades: Record<string, number>; escapes: Record<string, number> };
+export type Save = ReturnType<typeof blankSave> & { tools: Record<string, number>; upgrades: Record<string, number>; escapes: Record<string, number>; stages: Record<string, StageSave> };
+export interface StageSave { s: number; b?: number; n: number } // stars (bits), best time in a standard run (ms), clears
 export interface HubDoc {
   _id: string;
   username?: string;
@@ -21,7 +23,9 @@ export interface HubDoc {
   hubRev?: number;
   hubEscapes?: number; // board fields
   hubSecs?: number;
-  hubBest?: Record<string, number>;
+  hubStage?: number; // highest stage cleared
+  hubStars?: number;
+  hubBest?: Record<string, number>; // stage 1, by difficulty and mode
   hubLast?: RunResult | null; // shown when the player is back in the hub
   runs?: number;
   rescues?: number;
@@ -31,6 +35,9 @@ export interface HubDoc {
 export interface RunResult {
   result: "escaped" | "caught" | "left";
   map: string;
+  stage: number;
+  stars: number; // bits earned in this run
+  had: number; // bits before it
   mode: string;
   difficulty: string;
   monsters: number;
@@ -66,6 +73,7 @@ const memDoc = (id: string) => memory.get(id) ?? memory.set(id, { _id: id }).get
 // Fills in whatever an older save does not have yet.
 function complete(raw?: Partial<Save>): Save {
   const s = { ...blankSave(), ...structuredClone(raw ?? {}) } as Save;
+  s.stages = { ...s.stages };
   s.escapes = { ...blankSave().escapes, ...s.escapes };
   if (s.season !== SEASON.id) Object.assign(s, { season: SEASON.id, xp: 0, tier: 0 });
   return s;
@@ -125,9 +133,10 @@ export const addTime = (id: string, secs: number) =>
 
 // A run is over: progress, unlocks, coins and best times. Called by the run bridge only, never
 // from a client message. `paid` = coins the game already gave on the way.
-export async function finishRun(id: string, run: { map: string; mode: string; difficulty: string; monsters: number }, r: { escaped: boolean; result: RunResult["result"]; ms: number; paid: number; secs: number }, multiply = (n: number) => n) {
+export async function finishRun(id: string, run: { map: string; stage: number; mode: string; difficulty: string; monsters: number }, r: { stars: number; escaped: boolean; result: RunResult["result"]; ms: number; paid: number; secs: number }, multiply = (n: number) => n) {
   let gained = 0;
   let best = false;
+  let had = 0;
   const out = await update(id, (save, doc) => {
     const ok = applied(run);
     const set: Partial<HubDoc> = { hubSecs: (doc.hubSecs ?? 0) + Math.round(r.secs) };
@@ -135,28 +144,37 @@ export async function finishRun(id: string, run: { map: string; mode: string; di
     best = false;
     save.runs++;
     if (Date.now() < SEASON.ends) save.xp = Math.round((save.xp + secondsXp(r.secs)) * 10) / 10;
+    const old = save.stages[run.stage];
+    had = old?.s ?? 0;
     if (r.escaped) {
+      const first = !cleared(save, run.stage);
       const d = byId(DIFFICULTIES, run.difficulty);
       save.escapes[run.difficulty] = (save.escapes[run.difficulty] ?? 0) + 1;
       set.hubEscapes = (doc.hubEscapes ?? 0) + 1;
-      gained = multiply(escapeCoins(run, save));
+      const now = had | r.stars;
+      gained = multiply(escapeCoins(run, save, first) + STAGE_COINS.star * (countStars(now) - countStars(had)));
+      const std = run.mode === "standard" && r.ms > 0;
+      if (std && !((old?.b ?? Infinity) <= r.ms)) best = true;
+      save.stages[run.stage] = { s: now, n: (old?.n ?? 0) + 1, ...((best || old?.b) && { b: best ? Math.round(r.ms) : old!.b }) };
+      set.hubStage = highestCleared(save);
+      set.hubStars = totalStars(save);
       if (Date.now() < SEASON.ends) save.xp += Math.round(SEASON.xp.escape * (ok.difficulty ? d.coins : 1));
       const key = `${run.difficulty}_${run.mode}`;
-      if (ok.mode && ok.difficulty && ok.monsters && r.ms > 0 && !((doc.hubBest?.[key] ?? Infinity) <= r.ms)) {
-        best = true;
+      if (run.stage === 1 && r.ms > 0 && !((doc.hubBest?.[key] ?? Infinity) <= r.ms)) {
         set.hubBest = { ...doc.hubBest, [key]: Math.round(r.ms) };
       }
     }
-    set.hubLast = { result: r.result, map: run.map, mode: run.mode, difficulty: run.difficulty, monsters: run.monsters, coins: r.paid + gained, ms: r.escaped ? Math.round(r.ms) : 0, best };
+    set.hubLast = { result: r.result, map: run.map, stage: run.stage, stars: r.stars, had, mode: run.mode, difficulty: run.difficulty, monsters: run.monsters, coins: r.paid + gained, ms: r.escaped ? Math.round(r.ms) : 0, best };
     return { coins: gained, set };
   });
-  return { ...out, gained, best };
+  if (out.ok && best) await saveTime(id, run.stage, r.ms, out.doc.username ?? "Player").catch((e) => console.warn("[hub] time not saved", e));
+  return { ...out, gained, best, had };
 }
 export const markSeen = (id: string) => update(id, () => ({ set: { hubLast: null } }));
 
 // --- Boards: the real saves, read at most every half minute per server --------------------------------
 export type Row = [name: string, value: number];
-export interface Boards { played: Row[]; escapes: Row[]; best: Record<string, Record<string, Row[]>> }
+export interface Boards { played: Row[]; escapes: Row[]; stages: Row[]; stars: Row[] }
 let cached: { at: number; data: Boards } | null = null;
 let indexed = false;
 async function top(field: string, dir: 1 | -1): Promise<Row[]> {
@@ -170,14 +188,28 @@ async function top(field: string, dir: 1 | -1): Promise<Row[]> {
 export async function boards(fresh = false): Promise<Boards> {
   if (!fresh && cached && Date.now() - cached.at < BOARD_REFRESH * 1000) return cached.data;
   const c = getPlayers();
-  const best: Boards["best"] = {};
-  const keys = DIFFICULTIES.flatMap((d) => MODES.map((m) => [d.id, m.id]));
   if (c && !indexed) {
     indexed = true;
-    for (const f of ["hubSecs", "hubEscapes", ...keys.map(([d, m]) => `hubBest.${d}_${m}`)]) void (c as any).createIndex({ [f]: 1 }, { sparse: true }).catch(() => {});
+    for (const f of ["hubSecs", "hubEscapes", "hubStage", "hubStars"]) void (c as any).createIndex({ [f]: 1 }, { sparse: true }).catch(() => {});
   }
-  const [played, escapes, ...times] = await Promise.all([top("hubSecs", -1), top("hubEscapes", -1), ...keys.map(([d, m]) => top(`hubBest.${d}_${m}`, 1))]);
-  keys.forEach(([d, m], i) => ((best[d] ??= {})[m] = times[i]));
-  cached = { at: Date.now(), data: { played, escapes, best } };
+  const [played, escapes, stages, stars] = await Promise.all(["hubSecs", "hubEscapes", "hubStage", "hubStars"].map((f) => top(f, -1)));
+  cached = { at: Date.now(), data: { played, escapes, stages, stars } };
   return cached.data;
+}
+
+// --- Best times of one stage ----------------------------------------------------------------------------
+async function saveTime(id: string, stage: number, ms: number, name: string) {
+  if (!db(id)) return; // guests and development saves: read from memory below
+  await getTimes()?.updateOne({ _id: `${stage}:${id}` }, { $min: { ms: Math.round(ms) }, $set: { stage, player: id, name } }, { upsert: true });
+}
+const timeCache = new Map<number, { at: number; rows: Row[] }>();
+export async function times(stage: number, fresh = false): Promise<Row[]> {
+  const old = timeCache.get(stage);
+  if (!fresh && old && Date.now() - old.at < BOARD_REFRESH * 1000) return old.rows;
+  const c = getTimes();
+  const rows: Row[] = c
+    ? (await c.find({ stage }).sort({ ms: 1 }).limit(BOARD_ROWS).toArray()).map((d): Row => [d.name || "Player", d.ms])
+    : [...memory.values()].filter((d) => d._id.startsWith("dev:") && d.hub?.stages?.[stage]?.b).map((d): Row => [d.username || "Player", d.hub!.stages[stage].b!]).sort((a, b) => a[1] - b[1]).slice(0, BOARD_ROWS);
+  timeCache.set(stage, { at: Date.now(), rows });
+  return rows;
 }

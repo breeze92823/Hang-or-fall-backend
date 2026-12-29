@@ -24,6 +24,10 @@ export interface PlayerDoc {
 
 let client: MongoClient | null = null;
 let players: Collection<PlayerDoc> | null = null;
+// One small document per player and stage: the best times of a stage are one indexed read.
+export interface TimeDoc { _id: string; stage: number; player: string; ms: number; name: string }
+let times: Collection<TimeDoc> | null = null;
+export const getTimes = (): Collection<TimeDoc> | null => times;
 
 export async function connectDb(): Promise<void> {
   const uri = process.env.MONGODB_URI;
@@ -35,11 +39,14 @@ export async function connectDb(): Promise<void> {
     client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000, maxPoolSize: 8 });
     await client.connect();
     players = client.db().collection<PlayerDoc>("players");
+    times = client.db().collection<TimeDoc>("stage_times");
+    void times.createIndex({ stage: 1, ms: 1 }).catch(() => {});
     console.log("[db] connected");
   } catch (err) {
     console.warn("[db] connect failed, progress will not be saved:", err);
     client = null;
     players = null;
+    times = null;
   }
 }
 

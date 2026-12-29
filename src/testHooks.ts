@@ -31,6 +31,6 @@ export function installTestHooks(room: HallRoom) {
       if (m.trip) q.__tripNow();
     }
     if (m.light) Object.assign(room as any, { lightSince: Date.now(), lightUntil: Date.now() + (m.for ?? 4000) }), (room.state.light = m.light);
-    if (m.park) for (const q of room.monsters as any[]) Object.assign(q, { x: -HALL.halfX + 2, z: q.hall.z1 + HALL.platform + 2, y: HALL.floorY, state: MS.rest, timer: -1e9, target: "" });
+    if (m.park) for (const q of room.monsters as any[]) Object.assign(q, { x: -HALL.halfX + 2, z: (q.hall.z1) + HALL.platform + 2, y: HALL.floorY, state: MS.rest, timer: -1e9, target: "" });
   });
 }

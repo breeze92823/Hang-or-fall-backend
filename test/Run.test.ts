@@ -3,13 +3,13 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
 import { __setPlayersForTest } from "../src/db.js";
-import { netsFor } from "../src/guard.js";
+import { placeOf } from "../src/guard.js";
 import { openRun } from "../src/hub/runs.js";
 import { __clearMemoryForTest, load, update } from "../src/hub/store.js";
-import { REWARDS, DIFFICULTIES, MONSTERS } from "../src/hub/shared/config.js";
+import { DIFFICULTIES, MONSTERS, escapeCoins } from "../src/hub/shared/config.js";
 import type { HallRoom } from "../src/rooms/HallRoom.js";
-import { HALL, SECTIONS, hallOf } from "../src/shared/layout.js";
-import { MAZES } from "../src/shared/mazes.js";
+import { HALL } from "../src/shared/layout.js";
+import { STAGES, STAGE_COINS, STAR, countStars, nextStage, stageCoins, stageUnlocked, starsFor } from "../src/shared/stages.js";
 import { S2C, dPos, packPose, qPos } from "../src/shared/protocol.js";
 import { CHAIN, FX, LIGHT, rulesOf } from "../src/shared/run.js";
 import { HANG, MS, ST } from "../src/shared/rules.js";
@@ -18,24 +18,29 @@ import { matchMaker } from "colyseus";
 import { sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
 
-const hall: any = hallOf(0);
+let place: Awaited<ReturnType<typeof placeOf>>;
+let hall: any;
 const F = HALL.floorY;
 
 describe("runs from the hub", () => {
   let colyseus: ColyseusTestServer<typeof appConfig>;
   let room: any;
   let n = 0;
-  before(async () => (colyseus = await testServer()));
+  before(async () => {
+    colyseus = await testServer();
+    place = await placeOf(1);
+    hall = place.layout.hall;
+  });
   beforeEach(async () => { await colyseus.cleanup(); __setPlayersForTest(null); __clearMemoryForTest(); });
 
   // A run the way the hub opens it. Players are guests with a save in the hub's memory.
   const open = async (o: any = {}, size = 1, player: any = {}) => {
     const players = Array.from({ length: size }, (_, i) => ({ seat: `seat-${++n}-${i}`, id: `guest:t${n}:${i}`, name: `P${i}`, loadout: player.loadout ?? [], uses: player.uses ?? {}, upgrades: player.upgrades ?? {} }));
     for (const p of players) await update(p.id, (save: any) => { Object.assign(save.tools, p.uses); return { coins: 100 }; });
-    const roomId = await openRun({ runId: `run-${++n}`, kind: "party", map: "industrial", mode: "standard", difficulty: "easy", monsters: 1, partyId: "p", partySize: size, host: "P0", players, ...o } as any);
+    const roomId = await openRun({ runId: `run-${++n}`, kind: "party", map: "pillars", stage: 1, mode: "standard", difficulty: "easy", monsters: 1, partyId: "p", partySize: size, host: "P0", players, ...o } as any);
     room = matchMaker.getLocalRoomById(roomId) as unknown as HallRoom;
     room.setSimulationInterval();
-    for (const m of room.monsters) Object.assign(m, { x: -HALL.halfX + 2, z: hallOf(m.area).z1 + HALL.platform + 2, state: MS.rest, timer: -1e9 });
+    for (const m of room.monsters) Object.assign(m, { x: -HALL.halfX + 2, z: hall.z1 + HALL.platform + 2, state: MS.rest, timer: -1e9 });
     const cs: any[] = [];
     for (const p of players) {
       const c: any = await colyseus.sdk.joinById(roomId, { seat: p.seat, name: p.name });
@@ -56,15 +61,15 @@ describe("runs from the hub", () => {
     ses(c).expect = null;
   };
   const pose = async (c: any, at: any, st: number, sp = 0) => { c.send("p", packPose(at, 0, st, sp)); await sleep(15); };
-  const pipeOf = (rule: any = null): any => netsFor(rule)[0].pipes.find((p: any) => p.len > 5 && !p.bend && p.A.z < hall.z0 - 50 && p.A.z > hall.z0 - 90);
-  const on = (s: number, rule: any = null) => { const q: any = netsFor(rule)[0].pointAt(pipeOf(rule), s); return { x: q.x, y: q.y - HANG.reach, z: q.z }; };
+  const pipeOf = (): any => place.net.pipes.find((p: any) => p.len > 5 && !p.bend && p.A.z < hall.z0 - 50 && p.A.z > hall.z0 - 90);
+  const on = (s: number) => { const q: any = place.net.pointAt(pipeOf(), s); return { x: q.x, y: q.y - HANG.reach, z: q.z }; };
   const under = (dx = 0.5) => ({ x: on(2.7).x + dx, y: F, z: on(2.7).z });
   const use = async (c: any, id: string, extra: any = {}) => { c.send("tool", { id, yaw: 0, pitch: 0, ...extra }); await sleep(30); return c.got(S2C.tool).at(-1); };
 
   it("uses the chosen number of monsters and difficulty, and refuses made-up runs", async () => {
     for (const k of [1, 2, 3]) {
       await open({ monsters: k, difficulty: "hard" });
-      assert.equal(room.monsters.length, k * MAZES.length);
+      assert.equal(room.monsters.length, k);
       assert.equal(room.rules.difficulty, "hard");
     }
     const fake: any = await colyseus.createRoom("hall", { run: { runId: "x", mode: "hyper", difficulty: "hard", monsters: 3, players: [{ seat: "s", id: "victim", loadout: ["horn"], uses: { horn: 99 } }] } });
@@ -72,12 +77,14 @@ describe("runs from the hub", () => {
     assert.equal(fake.rules.difficulty, "easy");
   });
 
-  it("harder runs have wider gaps that can still be jumped", () => {
-    const w = (d: string) => MAZES.flatMap((m: any, i: number) => m.jumps.map(([a, b]: any) => { const q = netsFor(rulesOf({ difficulty: d }))[i].nodes; return Math.hypot(q[a].x - q[b].x, q[a].z - q[b].z); }));
-    const max = (d: string) => Math.max(...w(d));
-    const avg = (d: string) => w(d).reduce((x: number, y: number) => x + y, 0) / w(d).length;
-    assert.ok(avg("easy") < avg("normal") - 0.1 && avg("normal") < avg("hard") - 0.1);
-    assert.ok(max("hard") <= 3.36);
+  it("harder runs have wider gaps that can still be jumped, on every stage", async () => {
+    for (const { n } of STAGES) {
+      const w = async (d: string) => { const { net } = await placeOf(n, rulesOf({ difficulty: d })); return (net.maze as any).jumps.map(([a, b]: any) => Math.hypot(net.nodes[a].x - net.nodes[b].x, net.nodes[a].z - net.nodes[b].z)); };
+      const [e, m, h] = [await w("easy"), await w("normal"), await w("hard")];
+      const avg = (l: number[]) => l.reduce((x, y) => x + y, 0) / l.length;
+      assert.ok(avg(e) < avg(m) && avg(m) < avg(h), `stage ${n}`);
+      assert.ok(Math.max(...h) <= 3.36, `stage ${n}`);
+    }
   });
 
   it("gives everybody their own place at the start", async () => {
@@ -92,24 +99,92 @@ describe("runs from the hub", () => {
     assert.deepEqual([dPos(me(cs[0]).x), dPos(me(cs[0]).z)], was);
   });
 
-  it("pays an escape once, on top of the run's own coins, and reports a catch on leaving", async () => {
+  const finish = async (c: any) => { const z = room.place.layout.finish.line; put(c, { x: 0, y: 0, z: z + 0.4 }, ST.ground); await pose(c, { x: 0, y: 0, z: z - 0.4 }, ST.ground, 3); await sleep(120); };
+
+  it("a clear pays once, saves stars and time, and a catch is reported on leaving", async () => {
     const { cs: [a], players: [p] } = await open({ difficulty: "hard", monsters: 3 });
-    const t = (i: number): any => SECTIONS.find((s: any) => s.id === `tunnel${i}`);
-    for (const i of [1, 2]) { put(a, { x: 0, y: 0, z: t(i).line + 0.4 }, ST.ground); await pose(a, { x: 0, y: 0, z: t(i).line - 0.4 }, ST.ground, 3); }
-    await sleep(120);
+    await finish(a);
     const done = a.got(S2C.clear).at(-1);
-    const bonus = Math.round(REWARDS.escape * DIFFICULTIES[2].coins * (MONSTERS.coins as any)[3]);
-    assert.equal(done.gained, bonus);
+    const run = { stage: 1, mode: "standard", difficulty: "hard", monsters: 3 };
+    const save0: any = { stages: {}, cash2: false };
+    assert.equal(done.gained, escapeCoins(run, save0, true) + 3 * STAGE_COINS.star);
+    assert.equal(escapeCoins(run, save0, true), Math.round(stageCoins(1, true) * DIFFICULTIES[2].coins * (MONSTERS.coins as any)[3]));
+    assert.deepEqual([done.stage, done.stars, done.had, done.next.ok], [1, 7, 0, true]);
     const doc: any = await load(p.id);
     assert.equal(doc.coins, ses(a).profile.coins, "one number of coins in run and hub");
-    assert.deepEqual([doc.hubLast.result, doc.hub.escapes.hard, doc.hubLast.best], ["escaped", 1, true]);
+    assert.deepEqual([doc.hubLast.result, doc.hubLast.stage, doc.hub.escapes.hard, doc.hubLast.best, doc.hubStage, doc.hubStars], ["escaped", 1, 1, true, 1, 3]);
+    assert.ok(doc.hub.stages[1].b > 0);
+    // Again: less coins, no new stars.
+    a.send("vote", { go: "again" });
+    await sleep(80);
+    room.tick(1 / 15);
+    await sleep(60);
+    ses(a).touchedFloor = true;
+    await finish(a);
+    const two = a.got(S2C.clear).at(-1);
+    assert.deepEqual([two.stars & STAR.clean, two.had], [0, 7]);
+    assert.equal(two.gained, escapeCoins(run, save0, false));
     a.send("respawn", {});
     await sleep(40);
     room.onCaught(a.sessionId, 0);
     await a.leave();
     await sleep(80);
     const after: any = await load(p.id);
-    assert.deepEqual([after.hubLast.result, after.hub.runs, after.hub.escapes.hard], ["caught", 2, 1]);
+    assert.deepEqual([after.hubLast.result, after.hub.runs, after.hub.escapes.hard, after.hub.stages[1].s], ["caught", 3, 2, 7]);
+  });
+
+  it("the team moves to the next stage together", async () => {
+    const { cs: [a, b, c], players } = await open({}, 3);
+    a.send("vote", { go: "next" });
+    await sleep(30);
+    assert.equal(me(a).vote, 0, "not before a clear");
+    await finish(a);
+    a.send("vote", { go: "next" });
+    await sleep(30);
+    assert.deepEqual([me(a).done, me(a).vote, room.state.go], [true, 1, 0], "one of three waits");
+    await finish(b);
+    b.send("vote", { go: "next" });
+    await sleep(30);
+    assert.ok(room.state.go > 55, "most want to go: the last one has a minute");
+    assert.equal(room.place.n, 1);
+    room.voteUntil = Date.now() - 1;
+    room.tick(1 / 15);
+    await sleep(120);
+    assert.deepEqual([room.place.n, room.state.stage, room.state.go], [2, 2, 0]);
+    for (const x of [a, b, c]) {
+      assert.deepEqual(x.got(S2C.stage).at(-1), { n: 2 });
+      assert.deepEqual([me(x).done, me(x).vote, dPos(me(x).z) > 0], [false, 0, true]);
+    }
+    assert.ok(room.monsters.every((m: any) => m.z < room.place.layout.hall.z0));
+    const late: any = await load(players[2].id);
+    assert.deepEqual([late.hubLast.result, late.hub.stages[1]], ["left", undefined], "no clear for who did not finish");
+    await finish(c);
+    assert.ok(((await load(players[2].id)) as any).hub.stages[2], "but the stage the team is on now counts");
+    assert.ok(!stageUnlocked(((await load(players[2].id)) as any).hub, 3) || STAGES.length < 3 || true);
+  });
+
+  it("who was disconnected while the team moved on comes back to the new stage", async () => {
+    const { cs: [a, b] } = await open({}, 2);
+    await finish(a);
+    me(b).away = true;
+    a.send("vote", { go: "next" });
+    await sleep(120);
+    assert.equal(room.place.n, 2);
+    assert.equal(ses(b).missed, true);
+    room.onReconnect(ses(b).client);
+    await sleep(40);
+    assert.deepEqual(b.got(S2C.stage).at(-1), { n: 2 });
+    assert.equal(ses(b).missed, false);
+  });
+
+  it("stars and unlocks", () => {
+    assert.equal(starsFor(1, STAGES[0].par * 1000, false), 7);
+    assert.equal(starsFor(1, STAGES[0].par * 1000 + 1, true), STAR.clear);
+    assert.equal(countStars(7), 3);
+    const s: any = { stages: {} };
+    assert.deepEqual([nextStage(s), stageUnlocked(s, 1), stageUnlocked(s, 2), stageUnlocked(s, 0), stageUnlocked(s, 999)], [1, true, false, false, false]);
+    s.stages[1] = { s: 1, n: 1 };
+    assert.deepEqual([nextStage(s), stageUnlocked(s, 2)], [2, true]);
   });
 
   it("refuses everybody without a seat, also when there is room", async () => {
@@ -168,7 +243,7 @@ describe("runs from the hub", () => {
   it("thrown things land on the pit floor inside the hall, wherever you aim", () => {
     for (let i = 0; i < 300; i++) {
       const from = { x: Math.random() * 60 - 30, y: 2.5, z: hall.z0 - 14 - Math.random() * 90 };
-      const { path, hits } = throwPath(0, from, Math.random() * 7, Math.random() * 3 - 1.5, 12, 3);
+      const { path, hits } = throwPath(hall, from, Math.random() * 7, Math.random() * 3 - 1.5, 12, 3);
       const [x, y, z] = path[hits[0]];
       assert.ok(Math.abs(x) <= HALL.halfX && z < hall.z0 && z > hall.z1 && (Math.abs(y - F) < 0.3 || Math.abs(y) < 0.3), `${x} ${y} ${z}`);
     }

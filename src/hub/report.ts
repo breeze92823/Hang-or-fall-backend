@@ -8,6 +8,7 @@ import type { HubDoc } from "./store.js";
 const live = () => !!(boxity.reportToken && boxity.gameId);
 const STATS = [
   { key: "escapes", label: "Escapes", type: "number", sortOrder: 5 },
+  { key: "stars", label: "Stars", type: "number", sortOrder: 7 },
   { key: "upgrades", label: "Upgrades", type: "number", sortOrder: 6 },
 ];
 const players = new Map<string, Record<string, number>>();
@@ -17,17 +18,17 @@ const real = (id: string) => !!id && !id.includes(":"); // no guests, no develop
 export function reportPlayer(id: string, doc: HubDoc) {
   if (!live() || !real(id)) return;
   const userId = `legion_${id}`;
-  players.set(userId, { escapes: doc.hubEscapes ?? 0, upgrades: Object.values(doc.hub?.upgrades ?? {}).reduce((a, b) => a + b, 0) });
+  players.set(userId, { escapes: doc.hubEscapes ?? 0, stars: doc.hubStars ?? 0, upgrades: Object.values(doc.hub?.upgrades ?? {}).reduce((a, b) => a + b, 0) });
   const minutes = Math.floor((doc.hubSecs ?? 0) / 60);
   if (minutes) scores.set(`m${userId}`, { board: "hub_minutes", userId, score: minutes });
 }
-export function reportRun(id: string, doc: HubDoc, run: { mode: string; difficulty: string; monsters: number }, ms: number) {
+export function reportRun(id: string, doc: HubDoc, run: { stage: number; mode: string; difficulty: string; monsters: number }, ms: number) {
   reportPlayer(id, doc);
   if (!live() || !real(id)) return;
   const userId = `legion_${id}`;
   if (doc.hubEscapes) scores.set(`e${userId}`, { board: "hub_escapes", userId, score: doc.hubEscapes });
   const ok = applied(run);
-  if (ms > 0 && run.mode === "standard" && ok.difficulty && ok.monsters) scores.set(`b${run.difficulty}${userId}`, { board: `hub_best_${run.difficulty}`, userId, score: Math.round(ms) });
+  if (ms > 0 && run.stage === 1 && run.mode === "standard" && ok.difficulty && ok.monsters) scores.set(`b${run.difficulty}${userId}`, { board: `hub_best_${run.difficulty}`, userId, score: Math.round(ms) });
 }
 
 async function post(path: string, body: unknown) {

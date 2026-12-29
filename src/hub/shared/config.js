@@ -1,17 +1,17 @@
 // The one place for every hub number: prices, tool and upgrade values, unlock rules, coin
 // bonuses, timers. Shared by client and server (`npm run sync:hub` in the backend copies this
-// folder; test/Hub.test.ts fails when the copies differ). No imports from outside this folder.
+// folder; test/Hub.test.ts fails when the copies differ). The only import from outside
+// this folder is the list of stages, which lies at the same place on both sides.
 //
 // Everything costs Coins earned by playing. Nothing here may ever be sold for Gems, Robux or
 // real money (see CLAUDE.md).
+import { STAGES, WORLDS, nextStage, stageCoins, stageOf, stageUnlocked, worldOf } from '../../shared/stages.js'
 
 export const HUB_ROOM = 'hub'
 export const HUB_MAX_CLIENTS = 10 // players per hub room; one more opens another room
 
 // --- What a run can be ---------------------------------------------------------------------
-export const MAPS = [
-  { id: 'industrial', name: 'INDUSTRIAL ROOMS' },
-]
+export const MAPS = WORLDS // a run's `map` is the world its stage belongs to
 export const MODES = [
   { id: 'standard', name: 'STANDARD', label: 'Standard', needs: 0, about: '' },
   { id: 'chained', name: 'CHAINED', label: 'Chained', needs: 1, badge: 'NEW', about: 'Your team is chained together. Move as one!' },
@@ -25,7 +25,7 @@ export const DIFFICULTIES = [
 ]
 export const MONSTERS = { min: 1, max: 3, def: 1, coins: { 1: 1, 2: 1.35, 3: 1.75 } } // coins = reward multiplier
 export const PARTY = {
-  min: 2, max: 6, def: 4,
+  min: 1, max: 6, def: 4, // 1 = alone, but with a stage, mode and difficulty of your choice
   createSeconds: 15, // then the party is created with the settings chosen so far
   waitSeconds: 20, // waiting for others before the countdown
   joinExtend: 8, // somebody joining leaves at least this long
@@ -33,8 +33,8 @@ export const PARTY = {
   retrySeconds: 10, // after a failed start
   resetSeconds: 1.5, // the pad stays closed this long after a launch
 }
-export const SOLO = { seconds: 3, map: 'industrial', mode: 'standard', difficulty: 'easy', monsters: 1 }
-export const DEFAULT_SETTINGS = { map: 'industrial', mode: 'standard', difficulty: 'easy', size: PARTY.def, monsters: MONSTERS.def }
+export const SOLO = { seconds: 3, mode: 'standard', difficulty: 'easy', monsters: 1 }
+export const DEFAULT_SETTINGS = { stage: 1, map: WORLDS[0].id, mode: 'standard', difficulty: 'easy', size: PARTY.def, monsters: MONSTERS.def }
 
 // What the gameplay really does today. A choice that is not listed here still launches (as a
 // standard run) but is marked "not in the game yet", pays no bonus and sets no Best Time, so
@@ -47,7 +47,7 @@ export const GAME_SUPPORT = {
 
 // --- Money for a run ------------------------------------------------------------------------
 export const REWARDS = {
-  escape: 60, // for getting out, on top of what the game pays on the way
+  // for clearing a stage: shared/stages.js stageCoins
   cashBoost: 2, // the 2X CASH upgrade
 }
 
@@ -112,9 +112,10 @@ export const BOARD_REFRESH = 30 // s
 export const HUB_BOARDS = [
   { id: 'hub_escapes', label: 'Most escapes', order: 'desc', mode: 'latest', format: 'number', reset: 'none' },
   { id: 'hub_minutes', label: 'Most minutes played', order: 'desc', mode: 'latest', format: 'number', reset: 'none' },
-  { id: 'hub_best_easy', label: 'Best time: Easy', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
-  { id: 'hub_best_normal', label: 'Best time: Normal', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
-  { id: 'hub_best_hard', label: 'Best time: Hard', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
+  // One stage only, so the times can be compared. Times of every stage: the board in the hall.
+  { id: 'hub_best_easy', label: 'Stage 1-1: Easy', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
+  { id: 'hub_best_normal', label: 'Stage 1-1: Normal', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
+  { id: 'hub_best_hard', label: 'Stage 1-1: Hard', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
 ]
 
 // Bloxity draws its own Settings, Invite and friends buttons over the game and does not publish
@@ -126,12 +127,13 @@ export const WALK = { speed: 5.6, run: 8.2, accel: 42, gravity: 20, jump: 7.4, r
 export const HUB_RECONNECT_SECONDS = 20
 
 // --- Helpers used on both sides ---------------------------------------------------------------------
+export { STAGES, stageOf }
 export const byId = (list, id) => list.find((x) => x.id === id) ?? null
 export const upgradeValue = (id, level = 0) => byId(UPGRADES, id).values[Math.max(0, Math.min(3, level | 0))]
 export const upgradePrice = (level) => UPGRADE_PRICES[level] ?? null // price of the step after `level`
 export const toolText = (tool, upgrades = {}) => tool.text.replace('{boots}', upgradeValue('silent', upgrades.silent)).replace('{hook}', upgradeValue('hold', upgrades.hold))
 
-export const blankSave = () => ({ tools: { pebbles: 5 }, loadout: ['pebbles'], slots: LOADOUT.open, upgrades: {}, cash2: false, escapes: { easy: 0, normal: 0, hard: 0 }, runs: 0, giftDay: -1, giftStreak: 0, xp: 0, tier: 0, season: SEASON.id })
+export const blankSave = () => ({ tools: { pebbles: 5 }, loadout: ['pebbles'], slots: LOADOUT.open, upgrades: {}, cash2: false, stages: {}, escapes: { easy: 0, normal: 0, hard: 0 }, runs: 0, giftDay: -1, giftStreak: 0, xp: 0, tier: 0, season: SEASON.id })
 export const totalEscapes = (save) => Object.values(save.escapes).reduce((a, b) => a + b, 0)
 export const modeUnlocked = (save, id) => { const m = byId(MODES, id); return !!m && totalEscapes(save) >= m.needs }
 export const difficultyUnlocked = (save, id) => { const d = byId(DIFFICULTIES, id); return !!d && (!d.needs || (save.escapes[d.needs.difficulty] ?? 0) >= d.needs.escapes) }
@@ -139,9 +141,10 @@ export const difficultyUnlocked = (save, id) => { const d = byId(DIFFICULTIES, i
 // Checks party settings against limits and one player's unlocks. Anything not allowed falls back
 // to the default, so a tampered client can never get more than the host has earned.
 export function cleanSettings(raw, save) {
-  const s = { ...DEFAULT_SETTINGS }
+  const s = { ...DEFAULT_SETTINGS, stage: nextStage(save) }
+  s.map = worldOf(s.stage).id
   if (!raw || typeof raw !== 'object') return s
-  if (byId(MAPS, raw.map)) s.map = raw.map
+  if (Number.isInteger(raw.stage) && stageUnlocked(save, raw.stage)) (s.stage = raw.stage), (s.map = worldOf(raw.stage).id)
   if (modeUnlocked(save, raw.mode)) s.mode = raw.mode
   if (difficultyUnlocked(save, raw.difficulty)) s.difficulty = raw.difficulty
   if (Number.isInteger(raw.size)) s.size = Math.max(PARTY.min, Math.min(PARTY.max, raw.size))
@@ -153,9 +156,10 @@ export const applied = (run) => ({
   difficulty: GAME_SUPPORT.difficulties.includes(run.difficulty),
   monsters: GAME_SUPPORT.monsters.includes(run.monsters),
 })
-// Coins the hub adds for an escape. Bonuses count only for what the game really applied.
-export function escapeCoins(run, save) {
+// Coins for clearing a stage; `first` = never cleared before. Bonuses count only for what the game
+// really applied.
+export function escapeCoins(run, save, first = false) {
   const ok = applied(run)
-  const base = REWARDS.escape * (ok.difficulty ? byId(DIFFICULTIES, run.difficulty).coins : 1) * (ok.monsters ? MONSTERS.coins[run.monsters] ?? 1 : 1)
+  const base = stageCoins(run.stage ?? 1, first) * (ok.difficulty ? byId(DIFFICULTIES, run.difficulty).coins : 1) * (ok.monsters ? MONSTERS.coins[run.monsters] ?? 1 : 1)
   return Math.round(base * (save.cash2 ? REWARDS.cashBoost : 1))
 }

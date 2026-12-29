@@ -1,7 +1,10 @@
 // World layout shared by the client (meshes, colliders) and the server (validation,
 // monsters). Metres; +X right, +Y up, the run goes toward -Z. y = 0 is the walking
 // level (room, tunnels, platforms); the monster floor lies HALL.floorY below it.
-import { MAZES } from './mazes.js'
+//
+// One stage = starting room, short tunnel, one hall, sealed tunnel with the finish line. Halls
+// differ in depth (`rows` of pipes), so everything that depends on it hangs on a Layout object:
+// the server has one per room, the browser one at a time (setLayout; the plain functions use it).
 
 export const ROOM = {
   halfX: 13,
@@ -26,7 +29,7 @@ export const TUNNEL = { halfX: 4, height: 5.2, wall: 1.2, archWidth: 5.2, spring
 export const HALL = {
   pitch: 5.5,
   cols: 12,
-  rows: 18,
+  rows: 18, // of the first two halls; a stage says how many it has
   sideMargin: 4,
   platform: 10, // depth of both platforms
   entryGap: 3, // platform edge to the first pipe row
@@ -38,61 +41,20 @@ export const HALL = {
   farLadderX: [12.5],
   ladderHalf: 0.45,
   halfX: 0, // set below
-  pitLength: 0,
-  length: 0,
 }
 HALL.halfX = ((HALL.cols - 1) * HALL.pitch) / 2 + HALL.sideMargin
-HALL.pitLength = HALL.entryGap + (HALL.rows - 1) * HALL.pitch + HALL.exitGap
-HALL.length = HALL.platform * 2 + HALL.pitLength
 
-export const ENTRY_TUNNEL = 6 // room -> area 1
-export const LINK_TUNNEL = 28 // area -> area
-export const END_TUNNEL = 16 // area 2 -> sealed arch
+export const ENTRY_TUNNEL = 6 // room -> hall
+export const END_TUNNEL = 16 // hall -> sealed arch, with the finish line in it
 
-// Sections along the run: { id, kind, z0 (start), z1 (end, smaller), ... }
-export const SECTIONS = []
-{
-  let z = 0
-  SECTIONS.push({ id: 'room', kind: 'room', z0: ROOM.depth, z1: 0 })
-  MAZES.forEach((maze, i) => {
-    const len = i === 0 ? ENTRY_TUNNEL : LINK_TUNNEL
-    SECTIONS.push({ id: `tunnel${i}`, kind: 'tunnel', index: i, z0: z, z1: z - len, line: i === 0 ? null : z - 13 })
-    z -= len
-    SECTIONS.push({ id: `area${i + 1}`, kind: 'hall', index: i, z0: z, z1: z - HALL.length, title: maze.title, tip: maze.tip })
-    z -= HALL.length
-  })
-  SECTIONS.push({ id: `tunnel${MAZES.length}`, kind: 'tunnel', index: MAZES.length, sealed: true, z0: z, z1: z - END_TUNNEL, line: z - 6 })
-}
-export const WORLD_END_Z = SECTIONS[SECTIONS.length - 1].z1
-
+export const pitLengthOf = (rows) => HALL.entryGap + (rows - 1) * HALL.pitch + HALL.exitGap
+export const gridX = (i) => (i - (HALL.cols - 1) / 2) * HALL.pitch
+export const gridZ = (j) => -(HALL.platform + HALL.entryGap + j * HALL.pitch) // hall-local
 // The opening between a tunnel and a hall. The first one is wide, so the hall shows from the room.
 export const openingOf = (tunnelIndex) => (tunnelIndex === 0 ? TUNNEL.entry : { half: TUNNEL.archWidth / 2, spring: TUNNEL.spring, rise: TUNNEL.archWidth / 2 })
-
-export const hallOf = (index) => SECTIONS.find((s) => s.kind === 'hall' && s.index === index)
-export function sectionAt(z) {
-  for (const s of SECTIONS) if (z <= s.z0 && z > s.z1) return s
-  return z > 0 ? SECTIONS[0] : SECTIONS[SECTIONS.length - 1]
-}
-
 // Hall-local helpers: local z 0 = entrance wall, going negative.
 export const pitStart = (hall) => hall.z0 - HALL.platform
 export const pitEnd = (hall) => hall.z1 + HALL.platform
-export const gridX = (i) => (i - (HALL.cols - 1) / 2) * HALL.pitch
-export const gridZ = (j) => -(HALL.platform + HALL.entryGap + j * HALL.pitch) // hall-local
-
-// Over the monster pit (the only place monsters and Push/Scare exist)?
-export function inPit(x, z) {
-  const s = sectionAt(z)
-  return s.kind === 'hall' && z < pitStart(s) && z > pitEnd(s) && Math.abs(x) < HALL.halfX
-}
-// Safe: everything except the pit itself.
-export const isSafe = (x, z) => !inPit(x, z)
-
-// Pillars of a hall in world coordinates.
-export function pillarsOf(hall) {
-  return MAZES[hall.index].pillars.map(([i, j]) => ({ x: gridX(i), z: hall.z0 + gridZ(j) }))
-}
-
 // Ladders of a hall: { x, z (face of the platform wall), out: +1/-1 (direction the climber stands, along z) }
 export function laddersOf(hall) {
   return [
@@ -100,9 +62,46 @@ export function laddersOf(hall) {
     ...HALL.farLadderX.map((x) => ({ x, z: pitEnd(hall), out: 1, far: true })),
   ]
 }
+export const pillarsOf = (hall) => hall.pillars
 
-// Half width of the walkable space at a z (for clamping reported positions).
-export function halfWidthAt(z) {
-  const s = sectionAt(z)
-  return s.kind === 'room' ? ROOM.halfX : s.kind === 'tunnel' ? TUNNEL.halfX : HALL.halfX
+export class Layout {
+  // `maze`: a stage's data (stages/NN.js): { rows, pillars, title, tip }.
+  constructor(maze) {
+    const rows = maze?.rows ?? HALL.rows
+    const pit = pitLengthOf(rows)
+    const z0 = -ENTRY_TUNNEL
+    const z1 = z0 - HALL.platform * 2 - pit
+    this.maze = maze
+    this.hall = { id: 'hall', kind: 'hall', index: 0, z0, z1, rows, pit, length: z0 - z1, title: maze?.title ?? '', tip: maze?.tip ?? '', pillars: (maze?.pillars ?? []).map(([i, j]) => ({ x: gridX(i), z: z0 + gridZ(j) })) }
+    this.finish = { id: 'tunnel1', kind: 'tunnel', index: 1, sealed: true, z0: z1, z1: z1 - END_TUNNEL, line: z1 - 6 }
+    // Sections along the run: { id, kind, z0 (start), z1 (end, smaller), ... }
+    this.sections = [
+      { id: 'room', kind: 'room', z0: ROOM.depth, z1: 0 },
+      { id: 'tunnel0', kind: 'tunnel', index: 0, z0: 0, z1: z0, line: null },
+      this.hall,
+      this.finish,
+    ]
+    this.endZ = this.finish.z1
+  }
+  sectionAt(z) {
+    for (const s of this.sections) if (z <= s.z0 && z > s.z1) return s
+    return z > 0 ? this.sections[0] : this.finish
+  }
+  // Over the monster pit (the only place monsters and Push/Scare exist)?
+  inPit(x, z) {
+    return z < pitStart(this.hall) && z > pitEnd(this.hall) && Math.abs(x) < HALL.halfX
+  }
+  // Half width of the walkable space at a z (for clamping reported positions).
+  halfWidthAt(z) {
+    const s = this.sectionAt(z)
+    return s.kind === 'room' ? ROOM.halfX : s.kind === 'tunnel' ? TUNNEL.halfX : HALL.halfX
+  }
 }
+
+// --- The stage this browser is in ---------------------------------------------------------------
+export let layout = new Layout(null)
+export const setLayout = (maze) => (layout = new Layout(maze))
+export const sectionAt = (z) => layout.sectionAt(z)
+export const inPit = (x, z) => layout.inPit(x, z)
+export const isSafe = (x, z) => !layout.inPit(x, z)
+export const hallOf = () => layout.hall

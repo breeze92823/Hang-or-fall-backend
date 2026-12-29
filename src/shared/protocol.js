@@ -26,6 +26,7 @@ export const C2S = {
   adReward: 'ad', // { token } a finished coin video
   emote: 'emote', // { id }
   tool: 'tool', // { id, yaw, pitch }
+  vote: 'vote', // { go: 'next' | 'again' } finished: where the team goes from here
   break: 'break', // { on } an ad covers the game: monsters leave the player alone meanwhile
 }
 // Server -> client
@@ -36,7 +37,8 @@ export const S2C = {
   caught: 'caught', // { id, m } player `id` was caught by monster `m`
   dead: 'dead', // { revive } own death is over, show the death screen
   spawned: 'spawned', // { x, y, z, revived, shield } own position after a respawn or revive
-  clear: 'clear', // { area, ms, first } own area clear
+  clear: 'clear', // { stage, ms, gained, best, stars, had, next: { n, ok, need } } own stage clear
+  stage: 'stage', // { n } the team moves to a stage (also the same one again): load it, 'spawned' follows
   rescue: 'rescue', // { h, t, phase: 'start'|'grip'|'done'|'cancel', from, to, time, reason }
   pushed: 'pushed', // { by, t } you lost your grip
   scared: 'scared', // { by } a scare at you

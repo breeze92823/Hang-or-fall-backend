@@ -1,3 +1,4 @@
+import { WORLDS } from "./shared/stages.js";
 import { boxity, TOKEN_MAX_LEN } from "./constants.js";
 import { BOARDS } from "./shared/rules.js";
 
@@ -97,8 +98,9 @@ export const BADGES = [
   { key: "rescuer", name: "Helping Hand", description: "Rescue another player.", icon: "🤝", rarity: "uncommon" },
   { key: "area2", name: "Deep Breath", description: "Clear the Deep Hall.", icon: "🕳️", rarity: "rare" },
   { key: "swift", name: "Monkey Business", description: "Clear Pillar Hall in under 4 minutes.", icon: "⚡", rarity: "epic" },
-  { key: "untouched", name: "Never Fell", description: "Clear both halls in one run without touching the floor.", icon: "👑", rarity: "legendary" },
-] as const;
+  { key: "untouched", name: "Never Fell", description: "Clear a stage from 1-2 on without touching the floor.", icon: "👑", rarity: "legendary" },
+  ...WORLDS.map((w, i) => ({ key: `world${i + 1}`, name: w.badge[0], description: `Clear the finale of ${w.title}.`, icon: w.badge[1], rarity: i < 2 ? "rare" : i < 5 ? "epic" : "legendary" })),
+];
 const badgePath = (what: string) => `/v1/game-badges/hosted/${boxity.gameId}/${what}`;
 export async function ownedBadges(id: string): Promise<string[] | null> {
   if (!live() || !id) return null;

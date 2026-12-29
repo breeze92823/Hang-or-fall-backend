@@ -1,12 +1,11 @@
-import { HALL, hallOf, pillarsOf, pitEnd, pitStart } from "./shared/layout.js";
+import { HALL, pillarsOf, pitEnd, pitStart } from "./shared/layout.js";
 import type { Vec } from "./guard.js";
 
 export const STEP = 0.08; // s between two points of a path
 
 // Where a thrown thing flies: real gravity, bounces off walls, pillars and the metal floor.
 // `hits` = indexes of the points where it struck the floor (the noises).
-export function throwPath(area: number, from: Vec, yaw: number, pitch: number, speed: number, bounces: number) {
-  const hall: any = hallOf(area);
+export function throwPath(hall: any, from: Vec, yaw: number, pitch: number, speed: number, bounces: number) {
   const pillars = pillarsOf(hall);
   const p = { ...from };
   const v = { x: -Math.sin(yaw) * Math.cos(pitch) * speed, y: Math.sin(pitch) * speed + 1.6, z: -Math.cos(yaw) * Math.cos(pitch) * speed };

@@ -91,7 +91,10 @@ describe("hub", () => {
     });
     it("cleans party settings and unlocks modes and Hard", () => {
       const s: any = blankSave();
-      assert.deepEqual(cleanSettings({ map: "x", mode: "hyper", difficulty: "hard", size: 99, monsters: 0 }, s), { map: "industrial", mode: "standard", difficulty: "easy", size: 6, monsters: 1 });
+      assert.deepEqual(cleanSettings({ map: "x", mode: "hyper", difficulty: "hard", size: 99, monsters: 0, stage: 77 }, s), { stage: 1, map: "pillars", mode: "standard", difficulty: "easy", size: 6, monsters: 1 });
+      assert.equal(cleanSettings({ stage: 2 }, s).stage, 1, "locked");
+      s.stages[1] = { s: 1, n: 1 };
+      assert.deepEqual([cleanSettings({ stage: 2 }, s).stage, cleanSettings({ stage: 1 }, s).stage, cleanSettings({}, s).stage], [2, 1, 2]);
       s.escapes.easy = 1;
       assert.ok(modeUnlocked(s, "hyper") && !difficultyUnlocked(s, "hard"));
       s.escapes.normal = 2;
@@ -100,10 +103,11 @@ describe("hub", () => {
     });
     it("pays no bonus for what the game does not apply yet", () => {
       const s: any = blankSave();
-      assert.equal(escapeCoins({ mode: "standard", difficulty: "nightmare", monsters: 9 }, s), 60);
-      assert.equal(escapeCoins({ mode: "standard", difficulty: "easy", monsters: 3 }, s), 105);
+      assert.equal(escapeCoins({ stage: 1, mode: "standard", difficulty: "nightmare", monsters: 9 }, s, true), 60);
+      assert.equal(escapeCoins({ stage: 1, mode: "standard", difficulty: "easy", monsters: 3 }, s, true), 105);
+      assert.equal(escapeCoins({ stage: 1, mode: "standard", difficulty: "easy", monsters: 1 }, s), 24, "a stage cleared before pays less");
       s.cash2 = true;
-      assert.equal(escapeCoins({ mode: "standard", difficulty: "easy", monsters: 1 }, s), 120);
+      assert.equal(escapeCoins({ stage: 1, mode: "standard", difficulty: "easy", monsters: 1 }, s, true), 120);
     });
   });
 
@@ -122,21 +126,25 @@ describe("hub", () => {
     it("records escapes, best times and boards from real saves", async () => {
       const db = fakeDb();
       __setPlayersForTest(db);
+      const run = (stage: number, o = {}) => ({ map: "pillars", stage, mode: "standard", difficulty: "easy", monsters: 1, ...o });
+      const end = (ms: number, stars = 1) => ({ stars, escaped: true, result: "escaped" as const, ms, paid: 75, secs: 100 });
       for (const [id, ms] of [["a", 90000], ["b", 70000]] as const) {
         db.docs.set(id, { _id: id, username: id.toUpperCase(), coins: 0 });
-        await finishRun(id, { map: "industrial", mode: "standard", difficulty: "easy", monsters: 1 }, { escaped: true, result: "escaped", ms, paid: 75, secs: 100 });
+        await finishRun(id, run(1), end(ms));
       }
-      await finishRun("a", { map: "industrial", mode: "hyper", difficulty: "hard", monsters: 3 }, { escaped: true, result: "escaped", ms: 1000, paid: 0, secs: 10 });
-      await finishRun("a", { map: "industrial", mode: "standard", difficulty: "easy", monsters: 1 }, { escaped: true, result: "escaped", ms: 95000, paid: 0, secs: 10 });
+      await finishRun("a", run(2, { mode: "hyper", difficulty: "hard", monsters: 3 }), end(1000, 5));
+      const last = await finishRun("a", run(1), end(95000, 3));
+      assert.deepEqual([last.best, last.had, last.gained], [false, 1, 24 + 15]);
       await addTime("b", 600);
       const b = await boards(true);
-      assert.deepEqual(b.best.easy.standard, [["B", 70000], ["A", 90000]]);
-      assert.deepEqual(b.best.hard.hyper, [["A", 1000]]);
+      assert.deepEqual(b.stages, [["A", 2], ["B", 1]]);
+      assert.deepEqual(b.stars, [["A", 4], ["B", 1]]);
       assert.deepEqual(b.escapes[0], ["A", 3]);
       assert.deepEqual(b.played[0], ["B", 700]);
       const a = await load("a");
-      assert.equal(a.coins, 120 + escapeCoins({ mode: "hyper", difficulty: "hard", monsters: 3 }, blankSave() as any));
-      assert.equal(a.hubLast?.coins, 60);
+      assert.deepEqual(a.hub.stages, { 1: { s: 3, n: 2, b: 90000 }, 2: { s: 5, n: 1 } }, "best times come from standard runs");
+      assert.equal(a.coins, 60 + 15 + 39 + escapeCoins({ stage: 2, mode: "hyper", difficulty: "hard", monsters: 3 }, blankSave() as any, true) + 30);
+      assert.equal(a.hubLast?.coins, 75 + 39);
     });
   });
 
@@ -336,7 +344,7 @@ describe("hub", () => {
       assert.deepEqual([...count.values()].sort((x, y) => y - x), [10, 1]);
     });
     it("ignores results for unknown runs", async () => {
-      assert.equal(await endRun("nope", "u1", { result: "escaped", ms: 1, coins: 0, seconds: 1 }), null);
+      assert.equal(await endRun("nope", "u1", { stage: 1, stars: 1, result: "escaped", ms: 1, coins: 0, seconds: 1 }), null);
       void openRun;
     });
   });

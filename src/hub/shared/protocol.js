@@ -17,6 +17,7 @@ export const H2S = {
   loadout: 'loadout', // { n, tools: [ids] }
   video: 'video', // { token } a finished rewarded video
   seen: 'seen', // the result of the last run has been shown
+  times: 'times', // { stage } the best times of a stage, for the board
   dev: 'dev', // development server only: { coins } | { result }
 }
 // Server -> client
@@ -26,6 +27,7 @@ export const S2H = {
   create: 'create', // { left } you reserved a pad: open the window
   cancelled: 'cancelled', // { reason }
   boards: 'boards', // { played, escapes, best: { easy: { standard: [] } } }
+  times: 'times', // { stage, rows }
   launch: 'launch', // { roomId, run } everybody in the party goes there
   failed: 'failed', // { text } the run could not start
   notice: 'notice', // { text, tone }

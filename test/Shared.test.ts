@@ -9,9 +9,10 @@ describe("shared rules", () => {
     const theirs = new URL("../../Hang-or-fall/src/shared/", import.meta.url);
     if (!existsSync(theirs)) return this.skip(); // the CI checkout has only this repo
     const ours = new URL("../src/shared/", import.meta.url);
-    assert.deepStrictEqual(readdirSync(ours), readdirSync(theirs));
+    const files = (d: URL) => (readdirSync(d, { recursive: true }) as string[]).filter((f) => f.endsWith(".js")).map((f) => f.replace(/\\/g, "/")).sort();
+    assert.deepStrictEqual(files(ours), files(theirs));
     const text = (dir: URL, f: string) => readFileSync(new URL(f, dir), "utf8").replace(/\r\n/g, "\n");
-    for (const f of readdirSync(ours)) assert.strictEqual(text(ours, f), text(theirs, f), `${f} differs: run npm run sync:shared`);
+    for (const f of files(ours)) assert.strictEqual(text(ours, f), text(theirs, f), `${f} differs: run npm run sync:shared`);
   });
   it("agree on the room size the deploy workflow reads", () => assert.strictEqual(ROOM_MAX_CLIENTS, SHARED_MAX));
 });

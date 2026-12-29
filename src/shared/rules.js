@@ -103,7 +103,7 @@ export const RESCUE = {
 
 // --- Coins: every amount in the game ----------------------------------------------------------
 export const COINS = {
-  areaClear: [30, 45], // first clear of area 1, 2 in a run
+  stranger: 20, // a stage cleared in a hall opened without the hub (runs from the hub: stages.js)
   rescue: 12,
   rescuePaidPerRun: 3, // paid rescues per run ...
   rescuePairCooldown: 300, // ... and s before the same pair pays again
@@ -130,8 +130,8 @@ export const POSE_HZ = 12 // client -> server pose reports, also the server's pa
 // Leaderboards (Bloxity boards and the saved doc fields behind them).
 export const BOARDS = [
   { id: 'fastest_area1', label: 'Fastest Pillar Hall', order: 'asc', mode: 'best', format: 'time', reset: 'weekly' },
-  { id: 'fastest_run', label: 'Fastest full run', order: 'asc', mode: 'best', format: 'time', reset: 'none' },
-  { id: 'areas_cleared', label: 'Areas cleared', order: 'desc', mode: 'sum', format: 'number', reset: 'weekly' },
+  { id: 'hub_stage', label: 'Highest stage', order: 'desc', mode: 'best', format: 'number', reset: 'none' },
+  { id: 'areas_cleared', label: 'Stages cleared', order: 'desc', mode: 'sum', format: 'number', reset: 'weekly' },
   { id: 'rescues', label: 'Rescues', order: 'desc', mode: 'sum', format: 'number', reset: 'weekly' },
 ]
 

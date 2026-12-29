@@ -4,6 +4,7 @@ import { Room, type Client, CloseCode } from "colyseus";
 import { AVATAR_MAX_LEN, EMOTE_ID, NAME_MAX } from "../constants.js";
 import { reward, verifyReward, verifyToken, type Identity } from "../bloxity.js";
 import { utcDay } from "../profile.js";
+import { stageOf, worldOf } from "../shared/stages.js";
 import { dPos, dSpeed, qPos, stamp } from "../shared/protocol.js";
 import { BOARD_REFRESH, HUB_MAX_CLIENTS, HUB_RECONNECT_SECONDS, VIDEO_COINS, WALK, blankSave } from "./shared/config.js";
 import { SPAWN, inside, padAt } from "./shared/layout.js";
@@ -14,7 +15,7 @@ import { Pads } from "./pads.js";
 import { reportPlayer } from "./report.js";
 import { endStubRun, openRun, type RunConfig } from "./runs.js";
 import { HubPad, HubPlayer, HubState } from "./state.js";
-import { addTime, boards, claim, load, markSeen, update, type HubDoc, type Save } from "./store.js";
+import { addTime, boards, times, claim, load, markSeen, update, type HubDoc, type Save } from "./store.js";
 
 interface Session {
   client: Client;
@@ -180,7 +181,7 @@ export class HubRoom extends Room<{ state: HubState }> {
       return { seat: randomUUID(), id: s.id, name: this.state.players.get(sid)?.name ?? "Player", loadout: save.loadout, uses: Object.fromEntries(save.loadout.map((t) => [t, save.tools[t] ?? 0])), upgrades: save.upgrades };
     }));
     const run: RunConfig = {
-      runId: randomUUID(), kind: pad.size === 1 ? "solo" : "party", map: pad.map, mode: pad.mode, difficulty: pad.difficulty, monsters: pad.monsters,
+      runId: randomUUID(), kind: pad.size === 1 ? "solo" : "party", map: worldOf(pad.stage).id, stage: pad.stage, mode: pad.mode, difficulty: pad.difficulty, monsters: pad.monsters,
       partyId: `${this.roomId}:${index}`, partySize: members.length, host: this.state.players.get(pad.host)?.name ?? players[0].name, players,
     };
     const roomId = await openRun(run);
@@ -218,6 +219,10 @@ export class HubRoom extends Room<{ state: HubState }> {
 
     [H2S.buy]: (client: Client, m: any) => this.change(client, m, (save) => buy(save, m?.kind, m?.id, m?.i)),
     [H2S.loadout]: (client: Client, m: any) => this.change(client, m, (save) => setLoadout(save, m?.tools)),
+    [H2S.times]: async (client: Client, m: any) => {
+      if (!stageOf(m?.stage)) return;
+      client.send(S2H.times, { stage: m.stage, rows: await times(m.stage).catch((): null => null) });
+    },
     [H2S.seen]: async (client: Client) => {
       const s = this.sessions.get(client.sessionId);
       if (!s?.doc?.hubLast) return;

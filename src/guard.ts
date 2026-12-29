@@ -1,18 +1,25 @@
-import { HALL, ROOM, halfWidthAt, hallOf, laddersOf, pillarsOf, pitEnd, pitStart, sectionAt, WORLD_END_Z } from "./shared/layout.js";
-import { MAZES } from "./shared/mazes.js";
+import { HALL, Layout, ROOM, laddersOf, pillarsOf, pitEnd, pitStart } from "./shared/layout.js";
 import { PipeNet } from "./shared/pipes.js";
 import { GUARD, HANG, MOVE, ST } from "./shared/rules.js";
+import { loadStage } from "./shared/stages.js";
 
-// One pipe graph per hall, shared by every room of the process.
-// Harder runs have wider gaps, so there is one set per difficulty.
-const sets = new Map<number, PipeNet[]>();
-export function netsFor(rule: { gapExtra: number; gapMax: number } | null): PipeNet[] {
-  const key = rule?.gapExtra ?? 0;
-  let set = sets.get(key);
-  if (!set) sets.set(key, (set = MAZES.map((maze: any, i: number) => new PipeNet(maze, hallOf(i).z0, rule as any))));
-  return set;
+// The hall a room plays in: its layout and pipe graph. Shared by every room with the same stage
+// and difficulty (harder runs have wider gaps).
+export interface Place { n: number; layout: Layout; net: PipeNet }
+const places = new Map<string, Promise<Place>>();
+export function placeOf(n: number, rule: { gapExtra: number; gapMax: number } | null = null): Promise<Place> {
+  const key = `${n}/${rule?.gapExtra ?? 0}`;
+  let p = places.get(key);
+  if (!p) {
+    p = loadStage(n).then((maze: any) => {
+      const layout = new Layout(maze);
+      return { n, layout, net: new PipeNet(maze, layout.hall.z0, rule as any) };
+    });
+    places.set(key, p);
+    p.catch(() => places.delete(key));
+  }
+  return p;
 }
-export const nets = netsFor(null);
 
 export interface Vec { x: number; y: number; z: number }
 
@@ -27,7 +34,7 @@ export class Guard {
   private airTime = 0;
   speedFactor = 1;
 
-  constructor(start: Vec, now: number, private map: PipeNet[] = nets, pace = 1) {
+  constructor(start: Vec, now: number, public at: Place, pace = 1) {
     this.speedFactor = pace;
     this.pos = { ...start };
     this.last = now;
@@ -52,7 +59,7 @@ export class Guard {
 
     const flat = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
     const up = p.y - this.pos.y;
-    if (flat <= this.budget && up <= this.rise && this.airTime < 4 && placeOk(p, st, this.map) && wayOk(this.pos, p)) {
+    if (flat <= this.budget && up <= this.rise && this.airTime < 4 && placeOk(p, st, this.at) && wayOk(this.pos, p, this.at.layout)) {
       this.budget -= flat;
       if (up > 0) this.rise -= up;
       this.pos = { ...p };
@@ -68,10 +75,11 @@ export class Guard {
 }
 
 // Could anyone be here, doing this?
-export function placeOk(p: Vec, st: number, map: PipeNet[] = nets): boolean {
-  if (!(p.z < ROOM.depth + 0.3 && p.z > WORLD_END_Z - 0.3)) return false;
-  if (Math.abs(p.x) > halfWidthAt(p.z) + 0.3) return false;
-  const s: any = sectionAt(p.z);
+export function placeOk(p: Vec, st: number, at: Place): boolean {
+  const L = at.layout;
+  if (!(p.z < ROOM.depth + 0.3 && p.z > L.endZ - 0.3)) return false;
+  if (Math.abs(p.x) > L.halfWidthAt(p.z) + 0.3) return false;
+  const s: any = L.sectionAt(p.z);
   const pit = s.kind === "hall" && p.z < pitStart(s) + 0.25 && p.z > pitEnd(s) - 0.25;
   if (p.y < (pit ? HALL.floorY : 0) - 0.6 || p.y > 4.2) return false;
   if (st === ST.ground) {
@@ -84,16 +92,16 @@ export function placeOk(p: Vec, st: number, map: PipeNet[] = nets): boolean {
   if (st === ST.hang) {
     if (s.kind !== "hall") return false;
     const t = GUARD.hangTolerance;
-    return !!map[s.index].nearest(p.x, p.y + HANG.reach, p.z, t, t, t);
+    return !!at.net.nearest(p.x, p.y + HANG.reach, p.z, t, t, t);
   }
   if (st === ST.ladder) return s.kind === "hall" && laddersOf(s).some((l: any) => Math.abs(l.x - p.x) < 1.3 && Math.abs(l.z - p.z) < 1.8);
   return st === ST.air;
 }
 
 // No walking through pillars, or through the wall between a tunnel and a hall.
-function wayOk(a: Vec, b: Vec): boolean {
-  const sa: any = sectionAt(a.z);
-  const sb: any = sectionAt(b.z);
+function wayOk(a: Vec, b: Vec, L: Layout): boolean {
+  const sa: any = L.sectionAt(a.z);
+  const sb: any = L.sectionAt(b.z);
   if (sa !== sb) {
     const edge = sa.z0 < sb.z0 ? sa.z0 : sb.z0;
     const k = Math.abs(b.z - a.z) > 1e-3 ? (edge - a.z) / (b.z - a.z) : 0;

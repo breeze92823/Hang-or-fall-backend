@@ -2,16 +2,16 @@ import { Room, ServerError, type Client, CloseCode } from "colyseus";
 
 import { AVATAR_MAX_LEN, DRAIN_MS, EMOTE_ID, MAX_MESSAGES_PER_SECOND, NAME_MAX, ROOM_MAX_CLIENTS, SIM_HZ } from "../constants.js";
 import { awardBadge, knob, knobValues, onKnobs, ownedBadges, reportScore, reportStats, reward, verifyReward, verifyToken, type Identity } from "../bloxity.js";
-import { Guard, netsFor, type Vec } from "../guard.js";
+import { Guard, placeOf, type Place, type Vec } from "../guard.js";
 import { closeRun, endRun, knownRun, type RunConfig, type RunPlayer } from "../hub/runs.js";
 import { load as loadSave, update as updateSave } from "../hub/store.js";
 import { TOOLS, TOOL_VALUES, upgradeValue } from "../hub/shared/config.js";
-import { CHAIN, FX, LIGHT, STUD, TOOL, rulesOf } from "../shared/run.js";
+import { CHAIN, FX, LIGHT, STUD, TOOL, VOTE, VOTE_SECONDS, rulesOf } from "../shared/run.js";
 import { STEP, throwPath } from "../tools.js";
 import { Monster, type Prey } from "../monsters.js";
 import { Profile } from "../profile.js";
-import { HALL, ROOM, SECTIONS, inPit, sectionAt } from "../shared/layout.js";
-import { MAZES } from "../shared/mazes.js";
+import { HALL, ROOM } from "../shared/layout.js";
+import { LAST_STAGE, highestCleared, stageOf, stageUnlocked, starsFor, starsNeeded, totalStars } from "../shared/stages.js";
 import { C2S, S2C, dPos, dSpeed, dYaw, qPos, qSpeed, qYaw, stamp } from "../shared/protocol.js";
 import { ABILITIES, AD_BREAK, COINS, HANG, MONSTER, MS, POSE_HZ, RECONNECT_SECONDS, RESCUE, REVIVE, ST } from "../shared/rules.js";
 import { installTestHooks, testHooksOn } from "../testHooks.js";
@@ -21,10 +21,11 @@ import { HallState, MonsterState, PlayerState } from "./schema/HallState.js";
 class Session {
   profile = new Profile();
   guard: Guard;
-  // The current run, from the starting room until death.
+  // The current try at the stage, from the starting room until death.
   runStart: number;
-  areaStart: number;
-  cleared = new Set<number>();
+  finished = false;
+  nextOpen = false; // their save lets the team go on to the next stage
+  missed = false; // the team moved on while they were disconnected
   paidRescues = 0;
   revives = 0;
   bankedRevive = false;
@@ -47,7 +48,7 @@ class Session {
   seat: RunPlayer | null = null;
   uses = new Map<string, number>();
   toolAt: Record<string, number> = {};
-  ropeUsed = new Set<number>();
+  ropeUsed = false;
   bootsUntil = 0;
   hookUntil = 0;
   attempt = { start: Date.now(), coins: 0, caught: false, done: false };
@@ -55,9 +56,9 @@ class Session {
   moved = 0;
   dropUntil = 0;
 
-  constructor(readonly client: Client, now: number, at: Vec, map: any, pace: number) {
-    this.guard = new Guard(at, now, map, pace);
-    this.runStart = this.areaStart = now;
+  constructor(readonly client: Client, now: number, at: Vec, place: Place, pace: number) {
+    this.guard = new Guard(at, now, place, pace);
+    this.runStart = now;
   }
 }
 
@@ -71,7 +72,7 @@ interface Rescue {
   end: Vec;
   range: number;
   total: number; // s
-  area: number; // hall whose rope was used, -1 = a plain rescue
+  rope: boolean; // with the bought rope
 }
 
 const FIRST_JOIN_SECONDS = 90; // a slow phone may need this long to load the game
@@ -96,18 +97,20 @@ export class HallRoom extends Room<{ state: HallState }> {
   // What was chosen in the hub (shared/run.js); a room opened on its own is the plain game.
   run: RunConfig | null = null;
   rules = rulesOf(null);
-  private nets = netsFor(null);
-  private noises: { at: number; area: number; x: number; z: number; range: number; lure: number }[] = [];
+  place!: Place; // the hall being played
+  private voteUntil = 0;
+  private moving = false;
+  private noises: { at: number; x: number; z: number; range: number; lure: number }[] = [];
   private lightUntil = 0;
   private lightSince = 0;
   // What a seat has left of its tools. Belongs to the seat, not the connection: a reload keeps it.
   private seatUses = new Map<string, Map<string, number>>();
 
   // --- Room life -----------------------------------------------------------------------------
-  onCreate(options: { run?: RunConfig } = {}) {
+  async onCreate(options: { run?: RunConfig } = {}) {
     this.run = knownRun(options?.run);
     this.rules = rulesOf(this.run);
-    this.nets = netsFor(this.rules);
+    await this.setStage(this.run?.stage ?? 1);
     if (this.run) {
       // The seats are the limit (onAuth). A few more connections, so that a player whose old
       // connection has not been noticed as dead yet gets in again.
@@ -116,14 +119,6 @@ export class HallRoom extends Room<{ state: HallState }> {
       this.waitForTeam(FIRST_JOIN_SECONDS);
     }
     if (testHooksOn) installTestHooks(this);
-    for (let a = 0; a < MAZES.length; a++) for (let i = 0; i < this.rules.monsters; i++) {
-      const m = new Monster(a, i, this.rules.monster, this.nets);
-      this.monsters.push(m);
-      const s = new MonsterState();
-      s.area = a;
-      this.state.monsters.push(s);
-      this.writeMonster(m, s);
-    }
     this.setSimulationInterval((ms) => this.tick(Math.min(0.2, ms / 1000)), 1000 / SIM_HZ);
     this.offKnobs = onKnobs(() => this.broadcast(S2C.knobs, knobValues()));
     this.clock.setInterval(() => {
@@ -135,6 +130,76 @@ export class HallRoom extends Room<{ state: HallState }> {
     this.offKnobs?.();
     if (this.emptyTimer) clearTimeout(this.emptyTimer);
     if (this.run) closeRun(this.run.runId);
+  }
+
+  // Puts another hall into the room. The players follow in moveOn().
+  private async setStage(n: number) {
+    const place = await placeOf(n, this.rules);
+    this.place = place;
+    this.state.stage = n;
+    this.noises.length = 0;
+    this.monsters = [];
+    this.state.monsters.clear();
+    for (let i = 0; i < this.rules.monsters; i++) {
+      const m = new Monster(place, i, this.rules.monster);
+      this.monsters.push(m);
+      const s = new MonsterState();
+      this.state.monsters.push(s);
+      this.writeMonster(m, s);
+    }
+  }
+
+  // --- After a clear: the team decides together ------------------------------------------------
+  private vote(client: Client, go: unknown) {
+    const p = this.state.players.get(client.sessionId);
+    if (!p?.done || this.moving) return;
+    if (go === "next" && !this.nextOpen()) return client.send(S2C.notice, { text: "The next stage is still locked." });
+    p.vote = go === "next" ? VOTE.next : go === "again" ? VOTE.again : 0;
+    this.countVotes(Date.now());
+  }
+  private nextOpen() {
+    return !!this.run && this.place.n < LAST_STAGE && [...this.sessions.values()].some((s) => s.nextOpen);
+  }
+  // Everybody has chosen: go. Half have: the rest get a minute to finish.
+  private countVotes(now: number) {
+    const here = [...this.state.players.values()].filter((p) => !p.away);
+    const votes = here.filter((p) => p.vote);
+    if (this.moving || !votes.length || votes.length * 2 < here.length) {
+      this.voteUntil = 0;
+      if (this.state.go) this.state.go = 0;
+      return;
+    }
+    this.voteUntil ||= now + VOTE_SECONDS * 1000;
+    const left = Math.max(0, Math.ceil((this.voteUntil - now) / 1000));
+    if (votes.length < here.length && left) {
+      if (this.state.go !== left) this.state.go = left;
+      return;
+    }
+    const next = votes.filter((p) => p.vote === VOTE.next).length;
+    void this.moveOn(next * 2 >= votes.length && this.nextOpen() ? this.place.n + 1 : this.place.n);
+  }
+  private async moveOn(n: number) {
+    if (this.moving) return;
+    this.moving = true;
+    try {
+      for (const r of [...this.rescues.values()]) this.endRescue(r, "left");
+      await Promise.all([...this.sessions.values()].map((s) => this.endAttempt(s, s.attempt.caught ? "caught" : "left")));
+      await this.setStage(n);
+      this.broadcast(S2C.stage, { n });
+      for (const [id, s] of this.sessions) {
+        s.guard.at = this.place;
+        s.nextOpen = false;
+        s.missed = !!this.state.players.get(id)?.away;
+        this.restart(id);
+      }
+    } catch (err) {
+      console.warn("[room] could not change the stage", err);
+      for (const p of this.state.players.values()) p.vote = 0;
+      this.broadcast(S2C.notice, { text: "That did not work. Try again." });
+    } finally {
+      this.voteUntil = this.state.go = 0;
+      this.moving = false;
+    }
   }
 
   // A run room closes when its team has been gone for a while.
@@ -155,7 +220,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     const end = Date.now() + DRAIN_MS;
     this.clock.setInterval(() => {
       // Move on once nobody is in the middle of a hall.
-      const busy = [...this.state.players.values()].some((p) => !p.away && sectionAt(dPos(p.z)).kind === "hall");
+      const busy = [...this.state.players.values()].some((p) => !p.away && this.place.layout.sectionAt(dPos(p.z)).kind === "hall");
       if (!busy || Date.now() > end) void this.disconnect(CloseCode.SERVER_SHUTDOWN);
     }, 2000);
   }
@@ -181,13 +246,13 @@ export class HallRoom extends Room<{ state: HallState }> {
     const at = this.freeSpot();
     this.writePos(p, at);
     this.state.players.set(client.sessionId, p);
-    const s = new Session(client, Date.now(), at, this.nets, this.rules.pace);
+    const s = new Session(client, Date.now(), at, this.place, this.rules.pace);
     this.sessions.set(client.sessionId, s);
     s.expect = { at, until: Date.now() + 4000 };
     s.seat = seat;
     if (seat) s.uses = this.seatUses.get(seat.seat!) ?? s.uses;
     client.send(S2C.knobs, knobValues());
-    client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
+    client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, stage: this.place.n, hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
     void this.setIdentity(client, auth ?? { id: "", name: "", carriedFrom: [] });
   }
 
@@ -211,6 +276,12 @@ export class HallRoom extends Room<{ state: HallState }> {
     s.guard.reset(this.posOf(p), Date.now());
     client.send(S2C.knobs, knobValues());
     client.send(S2C.profile, s.profile.view());
+    if (s.missed) {
+      s.missed = false;
+      client.send(S2C.stage, { n: this.place.n });
+      const at = this.posOf(p);
+      return client.send(S2C.spawned, { x: at.x, y: 0, z: at.z, revived: false, shield: 0 });
+    }
     if (p.st === ST.dead) client.send(S2C.dead, { revive: s.revives < REVIVE.perRun });
   }
 
@@ -269,9 +340,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     const owned = await ownedBadges(s.profile.id);
     if (owned) {
       s.badges = new Set(owned);
-      if ((s.profile.doc.areas ?? 0) > 0) this.badge(s, "area1");
       if ((s.profile.doc.rescues ?? 0) > 0) this.badge(s, "rescuer");
-      if ((s.profile.doc.runs ?? 0) > 0) this.badge(s, "area2");
     }
   }
 
@@ -301,7 +370,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     return /^(dev|guest):/.test(s.seat.id) || s.seat.id === s.profile.id ? s.seat.id : "";
   }
   // Reports one attempt (from the starting room until escape, or leaving) to the hub.
-  private async endAttempt(s: Session, result: "escaped" | "caught" | "left", ms = 0): Promise<{ gained: number; best: boolean } | null> {
+  private async endAttempt(s: Session, result: "escaped" | "caught" | "left", ms = 0, stars = 0): Promise<{ gained: number; best: boolean; had: number; save: any } | null> {
     const a = s.attempt;
     const id = this.saveId(s);
     if (a.done || !this.run || !id) return null;
@@ -311,11 +380,11 @@ export class HallRoom extends Room<{ state: HallState }> {
     try {
       // Accounts are paid through their own save (profile.ts); guests only exist in the hub's memory.
       if (!s.profile.id && earned) await updateSave(id, (_save, doc) => ({ coins: Math.max(-(doc.coins ?? 0), earned) }));
-      const out: any = await endRun(this.run.runId, id, { result, ms, coins: Math.max(0, earned), seconds: (Date.now() - a.start) / 1000 });
+      const out: any = await endRun(this.run.runId, id, { result, ms, stage: this.place.n, stars, coins: Math.max(0, earned), seconds: (Date.now() - a.start) / 1000 });
       if (!out?.ok) return null;
       s.profile.doc.coins = s.profile.coins + out.gained; // already in the database
       a.coins = s.profile.coins;
-      return { gained: out.gained, best: out.best };
+      return { gained: out.gained, best: out.best, had: out.had, save: out.doc.hub };
     } catch (err) {
       console.warn("[room] run result not saved", err);
       return null;
@@ -323,7 +392,7 @@ export class HallRoom extends Room<{ state: HallState }> {
   }
   private startAttempt(s: Session) {
     s.attempt = { start: Date.now(), coins: s.profile.coins, caught: false, done: false };
-    s.ropeUsed.clear();
+    s.ropeUsed = false;
   }
 
   // --- Tools --------------------------------------------------------------------------------------------
@@ -339,18 +408,16 @@ export class HallRoom extends Room<{ state: HallState }> {
     if (!endless && s.uses.get(id)! < 1) return no("empty");
     if (now < (s.toolAt[id] ?? 0)) return no("wait");
     const at = this.posOf(p);
-    const sec: any = sectionAt(at.z);
     if (p.st === ST.caught || p.st === ST.dead || p.st === ST.rescued || p.st === ST.rescuer) return no("busy");
-    if (sec.kind !== "hall") return no("safe");
-    const area: number = sec.index;
+    if (this.place.layout.sectionAt(at.z).kind !== "hall") return no("safe");
     let time = 0;
     if (id === "pebbles" || id === "bottles" || id === "toy") {
       const yaw = Number(m.yaw) || 0;
       const pitch = Math.max(-1.5, Math.min(1.5, Number(m.pitch) || 0));
       const from = { x: at.x - Math.sin(yaw) * 0.4, y: at.y + 1.45, z: at.z - Math.cos(yaw) * 0.4 };
       const far = id === "toy" ? 1 : 1 + upgradeValue("range", this.level(s, "range")) / 100;
-      const { path, hits } = throwPath(area, from, yaw, pitch, spec.speed * Math.sqrt(far), id === "pebbles" ? upgradeValue("bounces", this.level(s, "bounces")) : 1);
-      const noise = (i: number, extra = 0) => this.noises.push({ at: now + i * STEP * 1000 + extra, area, x: path[i][0], z: path[i][2], range: spec.range, lure: spec.lure ?? 1 });
+      const { path, hits } = throwPath(this.place.layout.hall, from, yaw, pitch, spec.speed * Math.sqrt(far), id === "pebbles" ? upgradeValue("bounces", this.level(s, "bounces")) : 1);
+      const noise = (i: number, extra = 0) => this.noises.push({ at: now + i * STEP * 1000 + extra, x: path[i][0], z: path[i][2], range: spec.range, lure: spec.lure ?? 1 });
       for (const i of hits) noise(i);
       let walk = 0;
       if (id === "toy") {
@@ -364,7 +431,7 @@ export class HallRoom extends Room<{ state: HallState }> {
           a += (Math.random() - 0.5) * 0.25;
           const nx = x + Math.sin(a) * spec.walk * STEP;
           const nz = z + Math.cos(a) * spec.walk * STEP;
-          if (inPit(nx, nz) && Math.abs(nx) < HALL.halfX - 1) (x = nx), (z = nz);
+          if (this.place.layout.inPit(nx, nz) && Math.abs(nx) < HALL.halfX - 1) (x = nx), (z = nz);
           else a += 1.2;
           path.push([x, y, z]);
           if (i % Math.round(spec.rattle / STEP) === 0) noise(path.length - 1);
@@ -374,7 +441,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     } else if (id === "horn") {
       const r = upgradeValue("radius", this.level(s, "radius")) * STUD;
       let hit = 0;
-      for (const q of this.monsters) if (q.area === area && Math.hypot(q.x - at.x, q.z - at.z) <= r && q.stun(TOOL_VALUES.hornStun, TOOL_VALUES.hornImmunity)) hit++;
+      for (const q of this.monsters) if (Math.hypot(q.x - at.x, q.z - at.z) <= r && q.stun(TOOL_VALUES.hornStun, TOOL_VALUES.hornImmunity)) hit++;
       if (!hit) return no("nobody");
       this.broadcast(S2C.horn, { x: at.x, y: at.y + 1.5, z: at.z, r, by: client.sessionId });
     } else if (id === "boots") {
@@ -389,7 +456,7 @@ export class HallRoom extends Room<{ state: HallState }> {
       s.hookUntil = now + time * 1000;
       p.fx |= FX.hook;
     } else if (id === "rope") {
-      if (s.ropeUsed.has(area)) return no("once");
+      if (s.ropeUsed) return no("once");
       if (p.st !== ST.hang) return no("hang");
       const reach = upgradeValue("reach", this.level(s, "reach")) * STUD;
       let best = "";
@@ -400,9 +467,9 @@ export class HallRoom extends Room<{ state: HallState }> {
         const d = Math.hypot(b.x - at.x, b.z - at.z);
         if (b.y < -4 && d < bestD) (best = sid), (bestD = d);
       }
-      const why = best ? this.startRescue(client.sessionId, best, reach, area) : "nobody";
+      const why = best ? this.startRescue(client.sessionId, best, reach, true) : "nobody";
       if (why) return no(why);
-      s.ropeUsed.add(area);
+      s.ropeUsed = true;
     }
     s.toolAt[id] = now + spec.quiet * 1000;
     if (!endless) {
@@ -419,7 +486,7 @@ export class HallRoom extends Room<{ state: HallState }> {
       const n = this.noises[i];
       if (n.at > now) continue;
       this.noises.splice(i, 1);
-      for (const m of this.monsters) if (m.area === n.area) m.hear(n.x, n.z, n.range, n.lure);
+      for (const m of this.monsters) m.hear(n.x, n.z, n.range, n.lure);
     }
     for (const [sid, s] of this.sessions) {
       const p = this.state.players.get(sid);
@@ -448,15 +515,14 @@ export class HallRoom extends Room<{ state: HallState }> {
   // Counts what a player moves on red. Too much, and the monster has seen it.
   private movedOnRed(client: Client, s: Session, p: PlayerState, from: Vec, to: Vec, st: number) {
     const now = Date.now();
-    if (this.state.light !== LIGHT.red || now - this.lightSince < LIGHT.grace * 1000 || !inPit(to.x, to.z) || s.dropUntil) return;
+    if (this.state.light !== LIGHT.red || now - this.lightSince < LIGHT.grace * 1000 || !this.place.layout.inPit(to.x, to.z) || s.dropUntil) return;
     if (p.shield || p.st === ST.dangle || now < s.hookUntil) return;
     // Someone already in the air when it turned red cannot help it; letting go now counts.
     if (st === ST.air && p.st === ST.air) return;
     s.moved += Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
     if (s.moved < LIGHT.allowed) return;
     s.moved = 0;
-    const area = sectionAt(to.z).index;
-    for (const m of this.monsters) if (m.area === area) m.hear(to.x, to.z, 999);
+    for (const m of this.monsters) m.hear(to.x, to.z, 999);
     if (to.y > -4) s.dropUntil = now + LIGHT.dropTime * 1000;
     client.send(S2C.spotted, {});
   }
@@ -593,6 +659,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     },
 
     [C2S.tool]: (client: Client, m: any) => this.useTool(client, m),
+    [C2S.vote]: (client: Client, m: any) => this.vote(client, m?.go),
     [C2S.push]: (client: Client, m: { target?: unknown }) => this.useAbility(client, "push", String(m?.target ?? "")),
     [C2S.scare]: (client: Client, m: { target?: unknown }) => this.useAbility(client, "scare", String(m?.target ?? "")),
 
@@ -686,10 +753,9 @@ export class HallRoom extends Room<{ state: HallState }> {
     if (at.y < -4 && st === ST.ground) {
       s.touchedFloor = true;
       s.dropUntil = 0;
-      if (wasAir && inPit(at.x, at.z) && now > s.bootsUntil) {
+      if (wasAir && this.place.layout.inPit(at.x, at.z) && now > s.bootsUntil) {
         // A landing: everyone hears it, the monsters come and look.
-        const area = sectionAt(at.z).index;
-        for (const q of this.monsters) if (q.area === area) q.hear(at.x, at.z, MONSTER.hearLanding);
+        for (const q of this.monsters) q.hear(at.x, at.z, MONSTER.hearLanding);
         this.broadcast(S2C.noise, [x, z]);
       }
     }
@@ -697,45 +763,42 @@ export class HallRoom extends Room<{ state: HallState }> {
     this.checkClear(client, s, at);
   }
 
-  // Crossing the line in the tunnel behind a hall clears it.
+  // Crossing the line in the tunnel behind the hall clears the stage.
   private checkClear(client: Client, s: Session, at: Vec) {
-    const sec: any = sectionAt(at.z);
-    if (sec.kind !== "tunnel" || sec.line == null || at.z > sec.line) return;
-    const area = sec.index - 1;
-    if (area < 0 || s.cleared.has(area)) return;
-    if (area > 0 && !s.cleared.has(area - 1)) return;
+    if (s.finished || this.moving || at.z > this.place.layout.finish.line) return;
     const now = Date.now();
-    s.cleared.add(area);
-    const ms = now - s.areaStart;
-    s.areaStart = now;
+    const n = this.place.n;
+    const ms = now - s.runStart;
+    const stars = starsFor(n, ms, s.touchedFloor);
+    const p = this.state.players.get(client.sessionId)!;
+    s.finished = p.done = true;
     const d = s.profile;
     d.add("areas", 1);
-    const lines: { text: string; amount?: number }[] = [{ text: `Room ${area + 1}`, amount: reward(COINS.areaClear[area] ?? COINS.areaClear.at(-1)!) }];
+    d.add("runs", 1);
+    reportScore(d.id, "areas_cleared", 1);
+    const lines: { text: string; amount?: number }[] = [];
+    if (!this.run) lines.push({ text: stageOf(n)!.title, amount: reward(COINS.stranger) });
     const daily = d.daily(now);
     if (daily) lines.push({ text: "Daily Reward", amount: reward(daily.amount) }, { text: `Tomorrow: ${daily.next} coins` });
-    this.pay(s, lines);
-    let best = false;
-    if (area === 0) {
-      best = d.record("bestArea1", ms);
+    if (lines.length) this.pay(s, lines);
+    if (n === 1) {
+      d.record("bestArea1", ms);
       reportScore(d.id, "fastest_area1", ms);
-      this.badge(s, "area1");
       if (ms < 240_000) this.badge(s, "swift");
     }
-    if (area === MAZES.length - 1) {
-      const total = now - s.runStart;
-      d.add("runs", 1);
-      d.record("bestRun", total);
-      reportScore(d.id, "fastest_run", total);
-      this.badge(s, "area2");
-      if (!s.touchedFloor) this.badge(s, "untouched");
-    }
-    reportScore(d.id, "areas_cleared", 1);
-    if (area === MAZES.length - 1 && this.run) {
-      void this.endAttempt(s, "escaped", now - s.runStart).then((out) => {
-        client.send(S2C.clear, { area, ms, best, total: now - s.runStart, gained: out?.gained ?? 0, bestRun: !!out?.best });
-        if (out?.gained) client.send(S2C.coins, { total: s.profile.coins, lines: [{ text: "Escape", amount: out.gained }] });
-      });
-    } else client.send(S2C.clear, { area, ms, best });
+    this.badge(s, "area1");
+    if (n === 2) this.badge(s, "area2");
+    if (!s.touchedFloor && n > 1) this.badge(s, "untouched");
+    if (stageOf(n)!.finale) this.badge(s, `world${stageOf(n)!.world + 1}`);
+    if (!this.run) client.send(S2C.clear, { stage: n, ms, stars, had: 0, gained: COINS.stranger, best: false, next: null });
+    else void this.endAttempt(s, "escaped", ms, stars).then((out) => {
+      if (this.place.n !== n) return;
+      const next = n < LAST_STAGE ? n + 1 : 0;
+      if (out) reportScore(d.id, "hub_stage", highestCleared(out.save));
+      s.nextOpen = !!next && !!out && stageUnlocked(out.save, next);
+      client.send(S2C.clear, { stage: n, ms, stars, had: out?.had ?? 0, gained: out?.gained ?? 0, best: !!out?.best, next: next ? { n: next, ok: s.nextOpen, need: out ? Math.max(0, starsNeeded(next) - totalStars(out.save)) : 0 } : null });
+      if (out?.gained) client.send(S2C.coins, { total: s.profile.coins, lines: [{ text: `Stage ${stageOf(n)!.code}`, amount: out.gained }] });
+    });
     this.report(s);
   }
 
@@ -754,10 +817,10 @@ export class HallRoom extends Room<{ state: HallState }> {
     if (wait > 0) return no("cooldown", wait);
     const a = this.posOf(me);
     if (me.st === ST.dead || me.st === ST.caught || this.busy(client.sessionId)) return no("busy");
-    if (!inPit(a.x, a.z)) return no("safe");
+    if (!this.place.layout.inPit(a.x, a.z)) return no("safe");
     if (!you || !o || target === client.sessionId || you.away) return no("nobody");
     const b = this.posOf(you);
-    if (!inPit(b.x, b.z) || you.shield) return no("safe");
+    if (!this.place.layout.inPit(b.x, b.z) || you.shield) return no("safe");
     if (ability === "push" && you.fx & FX.hook) return no("hooked");
     if (ability === "push" ? you.st !== ST.hang : you.st === ST.dead || you.st === ST.caught) return no("nobody");
     if (this.busy(target)) return no("busy");
@@ -773,7 +836,7 @@ export class HallRoom extends Room<{ state: HallState }> {
 
   // --- Rescue ----------------------------------------------------------------------------------------
   // Returns why not, or "" when it started.
-  startRescue(h: string, t: string, range = RESCUE.range, area = -1): string {
+  startRescue(h: string, t: string, range = RESCUE.range, rope = false): string {
     const H = this.state.players.get(h);
     const T = this.state.players.get(t);
     if (!H || !T || h === t || T.away) return "nobody";
@@ -781,10 +844,10 @@ export class HallRoom extends Room<{ state: HallState }> {
     if (H.st !== ST.hang || T.st !== ST.ground) return "nobody";
     const a = this.posOf(H);
     const b = this.posOf(T);
-    if (b.y > -4 || !inPit(a.x, a.z) || !inPit(b.x, b.z)) return "nobody";
+    if (b.y > -4 || !this.place.layout.inPit(a.x, a.z) || !this.place.layout.inPit(b.x, b.z)) return "nobody";
     if (Math.hypot(a.x - b.x, a.z - b.z) > range + 0.8 || a.y + HANG.reach - b.y > RESCUE.maxDepth + 1) return "far";
     // The place next to the helper on the same pipe.
-    const net = this.nets[sectionAt(a.z).index];
+    const net = this.place.net;
     const at = net.nearest(a.x, a.y + HANG.reach, a.z, 1.4, 1.4, 1.4);
     if (!at) return "nobody";
     const room = (s: number) => Math.min(at.pipe.maxS, Math.max(at.pipe.minS, s));
@@ -792,7 +855,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     const behind = room(at.s - 0.95);
     const end = net.pointAt(at.pipe, Math.abs(ahead - at.s) >= Math.abs(behind - at.s) ? ahead : behind) as Vec;
     end.y -= HANG.reach;
-    const r: Rescue = { h, t, time: 0, gripped: false, hAt: a, tAt: b, end, range, area, total: 0 };
+    const r: Rescue = { h, t, time: 0, gripped: false, hAt: a, tAt: b, end, range, rope, total: 0 };
     // The Rescue Speed upgrade belongs to the hub's runs.
     const hs = this.sessions.get(h);
     r.total = (hs?.seat ? upgradeValue("rescue", this.level(hs, "rescue")) : RESCUE.time) / this.rules.pace;
@@ -858,7 +921,7 @@ export class HallRoom extends Room<{ state: HallState }> {
   // Ends a rescue early. Everybody gets their control back where they are.
   private endRescue(r: Rescue, reason: string) {
     if (!this.rescues.delete(r.h)) return;
-    if (r.area >= 0) this.sessions.get(r.h)?.ropeUsed.delete(r.area); // it did not work: the rope is back
+    if (r.rope && this.sessions.has(r.h)) this.sessions.get(r.h)!.ropeUsed = false; // it did not work: the rope is back
     const H = this.state.players.get(r.h);
     const T = this.state.players.get(r.t);
     if (H?.st === ST.rescuer) H.st = ST.hang;
@@ -897,8 +960,9 @@ export class HallRoom extends Room<{ state: HallState }> {
     const now = Date.now();
     // Starting over after an escape is a new attempt; after a catch the same one goes on.
     if (s.attempt.done) this.startAttempt(s);
-    s.runStart = s.areaStart = now;
-    s.cleared.clear();
+    s.runStart = now;
+    s.finished = p.done = false;
+    p.vote = 0;
     s.paidRescues = 0;
     s.revives = 0;
     s.touchedFloor = false;
@@ -923,8 +987,8 @@ export class HallRoom extends Room<{ state: HallState }> {
     s.shieldUntil = Date.now() + REVIVE.shield * 1000;
     p.shield = true;
     const at = this.posOf(p);
-    const net = this.nets[sectionAt(at.z).index];
-    const hold = at.y > -4 && net ? net.nearest(at.x, at.y + HANG.reach, at.z, 2, 2, 2) : null;
+    const net = this.place.net;
+    const hold = at.y > -4 && this.place.layout.sectionAt(at.z).kind === "hall" ? net.nearest(at.x, at.y + HANG.reach, at.z, 2, 2, 2) : null;
     if (!hold) at.y = HALL.floorY;
     p.st = hold ? ST.hang : ST.ground;
     this.writePos(p, at);
@@ -936,8 +1000,8 @@ export class HallRoom extends Room<{ state: HallState }> {
   // --- The clock ------------------------------------------------------------------------------------------
   tick(dt: number) {
     const now = Date.now();
-    const prey: Prey[][] = MAZES.map((): Prey[] => []);
-    const active = MAZES.map(() => false);
+    const prey: Prey[] = [];
+    let near = false; // somebody is in the hall or can see into it
     for (const [id, p] of this.state.players) {
       const s = this.sessions.get(id);
       if (!s) continue;
@@ -949,31 +1013,25 @@ export class HallRoom extends Room<{ state: HallState }> {
         else s.client.send(S2C.dead, { revive: s.revives < REVIVE.perRun });
       }
       const at = this.posOf(p);
-      const sec: any = sectionAt(at.z);
-      if (sec.kind !== "hall") continue;
-      active[sec.index] = true;
-      prey[sec.index].push({ id, ...at, st: p.st, speed: dSpeed(p.sp), quiet: now < s.bootsUntil, safe: p.shield || p.away || p.st === ST.caught || p.st === ST.dead });
-    }
-    // Sections next to a hall still see into it.
-    for (const p of this.state.players.values()) {
-      const i = SECTIONS.indexOf(sectionAt(dPos(p.z)));
-      for (const n of [SECTIONS[i - 1], SECTIONS[i + 1]] as any[]) if (n?.kind === "hall") active[n.index] = true;
+      if (at.z < ROOM.depth / 2) near = true;
+      if (this.place.layout.sectionAt(at.z).kind !== "hall") continue;
+      prey.push({ id, ...at, st: p.st, speed: dSpeed(p.sp), quiet: now < s.bootsUntil, safe: p.shield || p.away || p.st === ST.caught || p.st === ST.dead });
     }
     this.state.t = stamp(performance.now());
     const boost = Number(knob("monsterSpeed")) || 1;
-    this.monsters.forEach((m, i) => {
-      if (!active[m.area]) return;
-      const partnerUp = this.monsters.some((q) => q !== m && q.area === m.area && q.onPipe);
-      const hit = m.step(dt * this.rules.pace * (m.onPipe ? 1 : boost), prey[m.area], !partnerUp);
+    if (near) this.monsters.forEach((m, i) => {
+      const partnerUp = this.monsters.some((q) => q !== m && q.onPipe);
+      const hit = m.step(dt * this.rules.pace * (m.onPipe ? 1 : boost), prey, !partnerUp);
       this.writeMonster(m, this.state.monsters[i]!);
       if (hit) {
         // Nobody can be caught twice in one tick.
-        for (const list of prey) for (const p of list) if (p.id === hit) p.safe = true;
+        for (const p of prey) if (p.id === hit) p.safe = true;
         this.onCaught(hit, i);
       }
     });
     this.stepRescues(dt);
     this.stepModes(now);
+    if (this.run) this.countVotes(now);
     void MS, dYaw, this.draining;
   }
 }

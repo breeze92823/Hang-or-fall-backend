@@ -15,6 +15,7 @@
     "test": "mocha -r tsx test/**.test.ts --exit --timeout 15000",
     "sync:shared": "node sync-shared.mjs",
     "sync:hub": "node sync-hub.mjs",
+    "test:fast": "node tools/test-all.mjs",
     "test:load": "npm run build && node tools/load.mjs"
   },
   "license": "UNLICENSED",

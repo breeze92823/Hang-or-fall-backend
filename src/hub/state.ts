@@ -20,7 +20,7 @@ export class HubPlayer extends Schema {
 export class HubPad extends Schema {
   @type("uint8") st = 0; // protocol.js PAD
   @type("string") host = "";
-  @type("string") map = "industrial";
+  @type("uint8") stage = 1;
   @type("string") mode = "standard";
   @type("string") difficulty = "easy";
   @type("uint8") monsters = 1;

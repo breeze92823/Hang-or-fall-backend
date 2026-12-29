@@ -4,21 +4,29 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 import type appConfig from "../src/app.config.js";
 import { __setBloxityForTest } from "../src/bloxity.js";
 import { __setPlayersForTest } from "../src/db.js";
-import { nets } from "../src/guard.js";
+import { placeOf } from "../src/guard.js";
 import type { HallRoom } from "../src/rooms/HallRoom.js";
-import { HALL, ROOM, SECTIONS, hallOf, pitEnd } from "../src/shared/layout.js";
+import { HALL, ROOM, pitEnd } from "../src/shared/layout.js";
 import { S2C, dPos, packPose, qPos } from "../src/shared/protocol.js";
 import { ABILITIES, COINS, HANG, MONSTER, MS, RESCUE, ROOM_NAME, ST } from "../src/shared/rules.js";
 import { fakePlayers, sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
 
-const hall: any = hallOf(0);
+let place: Awaited<ReturnType<typeof placeOf>>;
+let hall: any;
+let finish: any;
+let pipe: any;
 const F = HALL.floorY;
 
 describe("hall room", () => {
   let colyseus: ColyseusTestServer<typeof appConfig>;
   let room: HallRoom;
-  before(async () => (colyseus = await testServer()));
+  before(async () => {
+    colyseus = await testServer();
+    place = await placeOf(1);
+    ({ hall, finish } = place.layout as any);
+    pipe = place.net.pipes.find((p: any) => p.len > 5 && !p.bend && p.A.z < hall.z0 - 50 && p.A.z > hall.z0 - 90)!;
+  });
   beforeEach(async () => {
     await colyseus.cleanup();
     __setBloxityForTest({
@@ -32,7 +40,7 @@ describe("hall room", () => {
   });
   afterEach(() => __setPlayersForTest(null));
 
-  const park = (m: any) => Object.assign(m, { x: -HALL.halfX + 2, z: pitEnd(hallOf(m.area)) + 2, state: MS.rest, timer: -1e9, target: "" });
+  const park = (m: any) => Object.assign(m, { x: -HALL.halfX + 2, z: pitEnd(hall) + 2, state: MS.rest, timer: -1e9, target: "" });
   const join = async (options: any = {}) => {
     const c: any = await colyseus.connectTo(room as any, options);
     c.log = [] as [string, any][];
@@ -59,9 +67,8 @@ describe("hall room", () => {
   const run = (s: number) => {
     for (let t = 0; t < s; t += 1 / 15) room.tick(1 / 15);
   };
-  const pipe: any = nets[0].pipes.find((p: any) => p.len > 5 && !p.bend && p.A.z < hall.z0 - 50 && p.A.z > hall.z0 - 90)!;
   const onPipe = (s = pipe.len / 2) => {
-    const p: any = nets[0].pointAt(pipe, s);
+    const p: any = place.net.pointAt(pipe, s);
     return { x: p.x, y: p.y - HANG.reach, z: p.z };
   };
   const under = (dx = 0.5) => ({ x: onPipe().x + dx, y: F, z: onPipe().z });
@@ -86,7 +93,7 @@ describe("hall room", () => {
     const a = await join();
     await pose(a, { x: -2, y: 0, z: ROOM.spawn.z - 0.5 }, ST.ground, 5);
     assert.strictEqual(dPos(me(a).x), -2);
-    for (let i = 0; i < 4; i++) await pose(a, { x: 0, y: 0, z: SECTIONS.at(-1)!.z0 - 8 }, ST.ground); // teleport to the end
+    for (let i = 0; i < 4; i++) await pose(a, { x: 0, y: 0, z: finish.z0 - 8 }, ST.ground); // teleport to the end
     assert.ok(dPos(me(a).z) > 10, "still in the starting room");
     assert.ok(a.got(S2C.correct).length >= 1);
     assert.strictEqual(a.got(S2C.coins).length, 0, "no coins for it");
@@ -105,28 +112,25 @@ describe("hall room", () => {
     assert.strictEqual(me(a).st, ST.hang);
   });
 
-  it("pays an area once per run, in order, with the daily reward on top", async () => {
+  it("pays a clear once per try, with the daily reward on top", async () => {
     const db = fakePlayers();
     __setPlayersForTest(db);
     const a = await join({ token: "ok:u1" });
-    const t1: any = SECTIONS.find((s: any) => s.id === "tunnel1");
-    const t2: any = SECTIONS.find((s: any) => s.id === "tunnel2");
-    put(a, { x: 0, y: 0, z: t2.line + 0.4 }, ST.ground);
-    await pose(a, { x: 0, y: 0, z: t2.line - 0.4 }, ST.ground, 3);
-    assert.strictEqual(a.got(S2C.clear).length, 0, "area 2 does not count before area 1");
-    put(a, { x: 0, y: 0, z: t1.line + 0.4 }, ST.ground);
-    for (const d of [-0.4, 0.4, -0.4]) await pose(a, { x: 0, y: 0, z: t1.line + d }, ST.ground, 3);
+    const cross = async () => {
+      put(a, { x: 0, y: 0, z: finish.line + 0.4 }, ST.ground);
+      for (const d of [-0.4, 0.4, -0.4]) await pose(a, { x: 0, y: 0, z: finish.line + d }, ST.ground, 3);
+    };
+    await cross();
     assert.strictEqual(a.got(S2C.clear).length, 1);
     const s = room.sessions.get(a.sessionId)!;
-    assert.strictEqual(s.profile.coins, COINS.areaClear[0] + COINS.daily[0]);
+    assert.strictEqual(s.profile.coins, COINS.stranger + COINS.daily[0]);
     await s.profile.flush();
-    assert.strictEqual(db.docs.get("u1").coins, COINS.areaClear[0] + COINS.daily[0]);
-    // A new run pays the area again, but not the daily reward.
+    assert.strictEqual(db.docs.get("u1").coins, COINS.stranger + COINS.daily[0]);
+    // A new try pays the stage again, but not the daily reward.
     a.send("respawn", {});
     await sleep(30);
-    put(a, { x: 0, y: 0, z: t1.line + 0.4 }, ST.ground);
-    await pose(a, { x: 0, y: 0, z: t1.line - 0.4 }, ST.ground, 3);
-    assert.strictEqual(s.profile.coins, COINS.areaClear[0] * 2 + COINS.daily[0]);
+    await cross();
+    assert.strictEqual(s.profile.coins, COINS.stranger * 2 + COINS.daily[0]);
   });
 
   it("has no message that sets coins", async () => {
@@ -177,7 +181,7 @@ describe("hall room", () => {
     put(a, { x: 0, y: 0, z: hall.z0 - 5 }, ST.ground); // on the platform
     for (let i = 0; i < 15 * 60; i++) {
       room.tick(1 / 15);
-      for (const q of room.monsters) assert.ok(Math.abs(q.x) < HALL.halfX && q.z < hallOf(q.area).z0 - HALL.platform && q.z > pitEnd(hallOf(q.area)), "inside the pit");
+      for (const q of room.monsters) assert.ok(Math.abs(q.x) < HALL.halfX && q.z < hall.z0 - HALL.platform && q.z > pitEnd(hall), "inside the pit");
     }
     assert.notStrictEqual(m.state, MS.chase);
     assert.strictEqual(me(a).st, ST.ground);
@@ -225,7 +229,7 @@ describe("hall room", () => {
     run(RESCUE.time);
     await sleep(30);
     assert.deepStrictEqual([me(h).st, me(t).st], [ST.hang, ST.hang]);
-    assert.ok(nets[0].nearest(dPos(me(t).x), dPos(me(t).y) + HANG.reach, dPos(me(t).z), 0.3, 0.3, 0.3), "hangs on a pipe");
+    assert.ok(place.net.nearest(dPos(me(t).x), dPos(me(t).y) + HANG.reach, dPos(me(t).z), 0.3, 0.3, 0.3), "hangs on a pipe");
     for (const c of [h, t]) assert.deepStrictEqual(c.got(S2C.rescue).map((m: any) => m.phase), ["start", "grip", "done"]);
     assert.strictEqual(room.sessions.get(h.sessionId)!.profile.coins, COINS.rescue);
     // The same pair again right away: works, pays nothing.
