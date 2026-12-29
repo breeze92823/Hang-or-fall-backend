@@ -275,7 +275,7 @@ describe("hub", () => {
       assert.deepEqual(x.run.players[0].upgrades, { range: 2 });
       assert.ok(!JSON.stringify(x).includes('"u1"'), "no account ids in the browser");
       const hall: any = matchMaker.getLocalRoomById(x.roomId);
-      assert.equal(hall.maxClients, 2);
+      assert.equal(hall.maxClients, 4, 'seats are the limit; the rest is for reconnecting');
       assert.equal((await matchMaker.query({ roomId: x.roomId }))[0].private, true);
       const g1 = await colyseus.sdk.joinById(x.roomId, { token: "ok:u1", seat: x.run.seat });
       const g2 = await colyseus.sdk.joinById(x.roomId, { token: "ok:u2", seat: y.run.seat });

@@ -44,6 +44,7 @@ export const S2C = {
   noise: 'noise', // [x, z] something loud on the floor
   revive: 'revive', // { ok, reason }
   notice: 'notice', // { text }
+  replaced: 'replaced', // the same player came in again somewhere else: this connection is over
   knobs: 'knobs', // live event values
   run: 'run', // { mode, difficulty, monsters, hub, tools: [{ id, uses }], at: [x, z] } right after joining
   tool: 'tool', // { id, ok, uses, reason, time } answer to a used tool

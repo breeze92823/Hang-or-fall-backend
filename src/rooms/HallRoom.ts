@@ -1,9 +1,9 @@
-import { Room, type Client, CloseCode } from "colyseus";
+import { Room, ServerError, type Client, CloseCode } from "colyseus";
 
 import { AVATAR_MAX_LEN, DRAIN_MS, EMOTE_ID, MAX_MESSAGES_PER_SECOND, NAME_MAX, ROOM_MAX_CLIENTS, SIM_HZ } from "../constants.js";
 import { awardBadge, knob, knobValues, onKnobs, ownedBadges, reportScore, reportStats, reward, verifyReward, verifyToken, type Identity } from "../bloxity.js";
 import { Guard, netsFor, type Vec } from "../guard.js";
-import { endRun, knownRun, type RunConfig, type RunPlayer } from "../hub/runs.js";
+import { closeRun, endRun, knownRun, type RunConfig, type RunPlayer } from "../hub/runs.js";
 import { load as loadSave, update as updateSave } from "../hub/store.js";
 import { TOOLS, TOOL_VALUES, upgradeValue } from "../hub/shared/config.js";
 import { CHAIN, FX, LIGHT, STUD, TOOL, rulesOf } from "../shared/run.js";
@@ -74,6 +74,10 @@ interface Rescue {
   area: number; // hall whose rope was used, -1 = a plain rescue
 }
 
+const FIRST_JOIN_SECONDS = 90; // a slow phone may need this long to load the game
+const SEAT_KEEP_SECONDS = 45; // an empty run room waits this long: somebody may just be reloading the page
+export const REFUSED = 4403; // not a member of this team (the client looks for this code)
+
 const cleanName = (raw: unknown) => (typeof raw === "string" ? raw.replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, NAME_MAX) : "");
 const ease = (k: number) => k * k * (3 - 2 * k);
 
@@ -96,12 +100,21 @@ export class HallRoom extends Room<{ state: HallState }> {
   private noises: { at: number; area: number; x: number; z: number; range: number; lure: number }[] = [];
   private lightUntil = 0;
   private lightSince = 0;
+  // What a seat has left of its tools. Belongs to the seat, not the connection: a reload keeps it.
+  private seatUses = new Map<string, Map<string, number>>();
 
   // --- Room life -----------------------------------------------------------------------------
   onCreate(options: { run?: RunConfig } = {}) {
     this.run = knownRun(options?.run);
     this.rules = rulesOf(this.run);
     this.nets = netsFor(this.rules);
+    if (this.run) {
+      // The seats are the limit (onAuth). A few more connections, so that a player whose old
+      // connection has not been noticed as dead yet gets in again.
+      this.autoDispose = false;
+      for (const q of this.run.players) if (q.seat) this.seatUses.set(q.seat, new Map(q.loadout.map((id) => [id, q.uses[id] ?? 0])));
+      this.waitForTeam(FIRST_JOIN_SECONDS);
+    }
     if (testHooksOn) installTestHooks(this);
     for (let a = 0; a < MAZES.length; a++) for (let i = 0; i < this.rules.monsters; i++) {
       const m = new Monster(a, i, this.rules.monster, this.nets);
@@ -120,6 +133,18 @@ export class HallRoom extends Room<{ state: HallState }> {
 
   onDispose() {
     this.offKnobs?.();
+    if (this.emptyTimer) clearTimeout(this.emptyTimer);
+    if (this.run) closeRun(this.run.runId);
+  }
+
+  // A run room closes when its team has been gone for a while.
+  private emptyTimer: ReturnType<typeof setTimeout> | null = null;
+  private waitForTeam(seconds: number) {
+    if (this.emptyTimer) clearTimeout(this.emptyTimer);
+    this.emptyTimer = setTimeout(() => {
+      if (!this.sessions.size && !this.clients.length) void this.disconnect();
+    }, seconds * 1000);
+    this.emptyTimer.unref();
   }
 
   // A deploy: no new players, running games may finish.
@@ -136,22 +161,31 @@ export class HallRoom extends Room<{ state: HallState }> {
   }
 
   // Identity comes from Bloxity's answer about the token, never from what the client says.
-  async onAuth(_client: Client, options: { token?: unknown }): Promise<Identity> {
+  // A team's hall is only for the players the hub sent there.
+  async onAuth(_client: Client, options: { token?: unknown; seat?: unknown }): Promise<Identity> {
+    if (this.run && !this.seatOf(options?.seat)) throw new ServerError(REFUSED, "This team is in a run.");
     return verifyToken(options?.token);
+  }
+
+  private seatOf(raw: unknown): RunPlayer | null {
+    return (typeof raw === "string" && raw ? this.run?.players.find((q) => q.seat === raw) : null) ?? null;
   }
 
   onJoin(client: Client, options: { name?: unknown; avatar?: unknown; seat?: unknown } = {}, auth?: Identity) {
     const p = new PlayerState();
     p.name = auth?.name || cleanName(options.name) || `Guest ${client.sessionId.slice(0, 3)}`;
     this.setLook(p, options.avatar);
+    const seat = this.seatOf(options.seat);
+    // The same seat again (page reloaded, second tab): the newer one plays on.
+    if (seat) for (const o of [...this.sessions.values()]) if (o.seat === seat) this.replace(o);
     const at = this.freeSpot();
     this.writePos(p, at);
     this.state.players.set(client.sessionId, p);
     const s = new Session(client, Date.now(), at, this.nets, this.rules.pace);
     this.sessions.set(client.sessionId, s);
     s.expect = { at, until: Date.now() + 4000 };
-    if (typeof options.seat === "string" && ![...this.sessions.values()].some((o) => o.seat?.seat === options.seat)) s.seat = this.run?.players.find((q) => q.seat === options.seat) ?? null;
-    for (const id of s.seat?.loadout ?? []) s.uses.set(id, s.seat!.uses[id] ?? 0);
+    s.seat = seat;
+    if (seat) s.uses = this.seatUses.get(seat.seat!) ?? s.uses;
     client.send(S2C.knobs, knobValues());
     client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
     void this.setIdentity(client, auth ?? { id: "", name: "", carriedFrom: [] });
@@ -185,9 +219,20 @@ export class HallRoom extends Room<{ state: HallState }> {
     const s = this.sessions.get(client.sessionId);
     this.sessions.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
+    if (this.run && !this.sessions.size) this.waitForTeam(SEAT_KEEP_SECONDS);
     if (s) {
       this.report(s);
       return this.endAttempt(s, s.attempt.caught ? "caught" : "left").then(() => s.profile.flush());
+    }
+  }
+
+  private replace(o: Session) {
+    void this.onLeave(o.client);
+    try {
+      o.client.send(S2C.replaced, {});
+      o.client.leave(CloseCode.CONSENTED);
+    } catch {
+      // Already gone.
     }
   }
 
@@ -202,12 +247,7 @@ export class HallRoom extends Room<{ state: HallState }> {
       for (const [sid, other] of this.sessions) {
         if (sid === client.sessionId || other.profile.id !== who.id) continue;
         await other.profile.flush();
-        this.onLeave(other.client);
-        try {
-          other.client.leave(CloseCode.CONSENTED);
-        } catch {
-          // Already gone.
-        }
+        this.replace(other);
       }
     }
     if (s.profile.loaded) await s.profile.flush();
@@ -602,7 +642,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     const now = Date.now();
     if (s.expect) {
       const e = s.expect.at;
-      if (Math.hypot(at.x - e.x, at.y - e.y, at.z - e.z) > 3 && now < s.expect.until) return;
+      if (Math.hypot(at.x - e.x, at.y - e.y, at.z - e.z) > 1.2 && now < s.expect.until) return;
       s.expect = null;
     }
     if (p.st === ST.rescuer) {
@@ -709,6 +749,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     const now = Date.now();
     const no = (reason: string, wait = 0) => client.send(S2C.used, { ability, ok: false, reason, wait });
     if (!me || !s) return;
+    if (this.run) return no("team"); // teams help each other
     const wait = (s.cooldown[ability] ?? 0) - now;
     if (wait > 0) return no("cooldown", wait);
     const a = this.posOf(me);

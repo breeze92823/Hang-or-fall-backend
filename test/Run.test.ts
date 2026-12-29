@@ -85,6 +85,11 @@ describe("runs from the hub", () => {
     const at = cs.map((c) => me(c)).map((p) => [dPos(p.x), dPos(p.z)]);
     for (let i = 0; i < 6; i++) for (let j = 0; j < i; j++) assert.ok(Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1]) > 1.5);
     assert.deepEqual(cs[0].got(S2C.run)[0].hub, true);
+    // A late report from the default place must not overwrite the spot (the next player would get it too).
+    const was = at[0];
+    ses(cs[0]).expect = { at: { x: was[0], y: 0, z: was[1] }, until: Date.now() + 4000 };
+    await pose(cs[0], { x: 0, y: 0, z: 14.5 }, ST.ground);
+    assert.deepEqual([dPos(me(cs[0]).x), dPos(me(cs[0]).z)], was);
   });
 
   it("pays an escape once, on top of the run's own coins, and reports a catch on leaving", async () => {
@@ -105,6 +110,51 @@ describe("runs from the hub", () => {
     await sleep(80);
     const after: any = await load(p.id);
     assert.deepEqual([after.hubLast.result, after.hub.runs, after.hub.escapes.hard], ["caught", 2, 1]);
+  });
+
+  it("refuses everybody without a seat, also when there is room", async () => {
+    const { cs, players, roomId } = await open({}, 2);
+    for (const o of [{}, { seat: "made-up" }, { seat: "" }]) await assert.rejects(colyseus.sdk.joinById(roomId, o), (e: any) => e.code === 4403);
+    await cs[1].leave();
+    await sleep(40);
+    await assert.rejects(colyseus.sdk.joinById(roomId, { name: "Stranger" }));
+    assert.equal(room.state.players.size, 1);
+    const back: any = await colyseus.sdk.joinById(roomId, { seat: players[1].seat });
+    await sleep(40);
+    assert.equal(ses(back).seat.id, players[1].id);
+  });
+
+  it("a reload keeps the seat and what is left of the tools; the old connection goes", async () => {
+    const { cs: [a, b], players, roomId } = await open({}, 2, { loadout: ["pebbles"], uses: { pebbles: 3 } });
+    put(a, on(2), ST.hang);
+    assert.equal((await use(a, "pebbles")).uses, 2);
+    const again: any = await colyseus.sdk.joinById(roomId, { seat: players[0].seat });
+    await sleep(80);
+    assert.equal(a.got(S2C.replaced).length, 1);
+    assert.equal(room.state.players.size, 2);
+    assert.equal(ses(again).uses.get("pebbles"), 2);
+    assert.ok(me(b));
+  });
+
+  it("an empty run room waits for a reload, then closes", async () => {
+    const { cs: [a], players, roomId } = await open({}, 1);
+    await a.leave();
+    await sleep(150);
+    assert.ok(matchMaker.getLocalRoomById(roomId), "still there");
+    const back: any = await colyseus.sdk.joinById(roomId, { seat: players[0].seat });
+    await back.leave();
+    await sleep(40);
+    room.waitForTeam(0.05);
+    await sleep(400);
+    assert.equal(matchMaker.getLocalRoomById(roomId), undefined);
+  });
+
+  it("nobody can push or scare their own team", async () => {
+    const { cs: [a, b] } = await open({}, 2);
+    put(a, on(1), ST.hang); put(b, on(3), ST.hang);
+    ses(a).profile.doc.coins = 500;
+    for (const k of ["push", "scare"]) { a.send(k, { target: b.sessionId }); await sleep(30); assert.equal(a.got(S2C.used).at(-1).reason, "team"); }
+    assert.equal(ses(a).profile.coins, 500);
   });
 
   it("only takes the seat's own save", async () => {
@@ -173,6 +223,7 @@ describe("runs from the hub", () => {
     assert.ok(me(b).fx & FX.hook);
     put(a, on(3.5), ST.hang);
     ses(a).profile.add("coins", 200);
+    room.run = null; // Push only exists outside teams
     a.send("push", { target: b.sessionId });
     await sleep(30);
     assert.equal(a.got(S2C.used).at(-1).reason, "hooked");

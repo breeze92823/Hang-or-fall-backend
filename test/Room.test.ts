@@ -84,8 +84,8 @@ describe("hall room", () => {
 
   it("believes possible movement and sends impossible movement back", async () => {
     const a = await join();
-    await pose(a, { x: -1, y: 0, z: ROOM.spawn.z - 0.5 }, ST.ground, 5);
-    assert.strictEqual(dPos(me(a).x), -1);
+    await pose(a, { x: -2, y: 0, z: ROOM.spawn.z - 0.5 }, ST.ground, 5);
+    assert.strictEqual(dPos(me(a).x), -2);
     for (let i = 0; i < 4; i++) await pose(a, { x: 0, y: 0, z: SECTIONS.at(-1)!.z0 - 8 }, ST.ground); // teleport to the end
     assert.ok(dPos(me(a).z) > 10, "still in the starting room");
     assert.ok(a.got(S2C.correct).length >= 1);

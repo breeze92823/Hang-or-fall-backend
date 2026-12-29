@@ -46,11 +46,15 @@ export interface RunReport {
 }
 
 const runs = new Map<string, RunConfig>();
-const FIRST_JOIN_SECONDS = 90; // a slow phone may need this long to load the game
 
 // The run a room was opened for. A browser can put anything into its join options, so only the id
 // counts and the rest comes from here.
 export const knownRun = (raw: any): RunConfig | null => (typeof raw?.runId === "string" ? runs.get(raw.runId) : null) ?? null;
+
+// Its room is gone. Results still being written have a moment to finish.
+export function closeRun(runId: string) {
+  setTimeout(() => runs.delete(runId), 30_000).unref();
+}
 
 export async function openRun(run: RunConfig): Promise<string> {
   // Known before the room exists: HallRoom only accepts runs it finds here (knownRun).
@@ -61,14 +65,12 @@ export async function openRun(run: RunConfig): Promise<string> {
   });
   const room: any = matchMaker.getLocalRoomById(listing.roomId);
   if (!room) throw new Error("the run opened on another process");
-  // Strangers cannot be matched into it, and it waits for its party to load.
-  room.maxClients = run.partySize;
-  room.autoDispose = false;
+  // Strangers cannot be matched into it and are refused without a seat (HallRoom.onAuth). The room
+  // waits for its team by itself; twice the size leaves room for connections not yet known to be dead.
+  room.maxClients = run.partySize * 2;
   await room.setPrivate(true);
   await room.setMetadata({ run: { runId: run.runId, map: run.map, mode: run.mode, difficulty: run.difficulty, monsters: run.monsters } });
-  setTimeout(() => { room.autoDispose = true; }, FIRST_JOIN_SECONDS * 1000).unref();
   if (!GAME_REPORTS_RUNS) watch(room, run);
-  else setTimeout(() => runs.delete(run.runId), 6 * 3600_000).unref();
   return listing.roomId;
 }
 
