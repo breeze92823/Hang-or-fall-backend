@@ -1,0 +1,256 @@
+import assert from "assert";
+import type { ColyseusTestServer } from "@colyseus/testing";
+
+import type appConfig from "../src/app.config.js";
+import { __setPlayersForTest } from "../src/db.js";
+import { netsFor } from "../src/guard.js";
+import { openRun } from "../src/hub/runs.js";
+import { __clearMemoryForTest, load, update } from "../src/hub/store.js";
+import { REWARDS, DIFFICULTIES, MONSTERS } from "../src/hub/shared/config.js";
+import type { HallRoom } from "../src/rooms/HallRoom.js";
+import { HALL, SECTIONS, hallOf } from "../src/shared/layout.js";
+import { MAZES } from "../src/shared/mazes.js";
+import { S2C, dPos, packPose, qPos } from "../src/shared/protocol.js";
+import { CHAIN, FX, LIGHT, rulesOf } from "../src/shared/run.js";
+import { HANG, MS, ST } from "../src/shared/rules.js";
+import { throwPath } from "../src/tools.js";
+import { matchMaker } from "colyseus";
+import { sleep } from "./fakePlayers.js";
+import { testServer } from "./server.js";
+
+const hall: any = hallOf(0);
+const F = HALL.floorY;
+
+describe("runs from the hub", () => {
+  let colyseus: ColyseusTestServer<typeof appConfig>;
+  let room: any;
+  let n = 0;
+  before(async () => (colyseus = await testServer()));
+  beforeEach(async () => { await colyseus.cleanup(); __setPlayersForTest(null); __clearMemoryForTest(); });
+
+  // A run the way the hub opens it. Players are guests with a save in the hub's memory.
+  const open = async (o: any = {}, size = 1, player: any = {}) => {
+    const players = Array.from({ length: size }, (_, i) => ({ seat: `seat-${++n}-${i}`, id: `guest:t${n}:${i}`, name: `P${i}`, loadout: player.loadout ?? [], uses: player.uses ?? {}, upgrades: player.upgrades ?? {} }));
+    for (const p of players) await update(p.id, (save: any) => { Object.assign(save.tools, p.uses); return { coins: 100 }; });
+    const roomId = await openRun({ runId: `run-${++n}`, kind: "party", map: "industrial", mode: "standard", difficulty: "easy", monsters: 1, partyId: "p", partySize: size, host: "P0", players, ...o } as any);
+    room = matchMaker.getLocalRoomById(roomId) as unknown as HallRoom;
+    room.setSimulationInterval();
+    for (const m of room.monsters) Object.assign(m, { x: -HALL.halfX + 2, z: hallOf(m.area).z1 + HALL.platform + 2, state: MS.rest, timer: -1e9 });
+    const cs: any[] = [];
+    for (const p of players) {
+      const c: any = await colyseus.sdk.joinById(roomId, { seat: p.seat, name: p.name });
+      c.log = [];
+      c.onMessage("*", (t: string, m: any) => c.log.push([t, m]));
+      c.got = (t: string) => c.log.filter(([q]: any) => q === t).map(([, m]: any) => m);
+      cs.push(c);
+    }
+    await sleep(60);
+    return { cs, players, roomId };
+  };
+  const me = (c: any) => room.state.players.get(c.sessionId);
+  const ses = (c: any) => room.sessions.get(c.sessionId);
+  const put = (c: any, at: any, st: number) => {
+    const p = me(c);
+    p.x = qPos(at.x); p.y = qPos(at.y); p.z = qPos(at.z); p.st = st;
+    ses(c).guard.reset(at, Date.now());
+    ses(c).expect = null;
+  };
+  const pose = async (c: any, at: any, st: number, sp = 0) => { c.send("p", packPose(at, 0, st, sp)); await sleep(15); };
+  const pipeOf = (rule: any = null): any => netsFor(rule)[0].pipes.find((p: any) => p.len > 5 && !p.bend && p.A.z < hall.z0 - 50 && p.A.z > hall.z0 - 90);
+  const on = (s: number, rule: any = null) => { const q: any = netsFor(rule)[0].pointAt(pipeOf(rule), s); return { x: q.x, y: q.y - HANG.reach, z: q.z }; };
+  const under = (dx = 0.5) => ({ x: on(2.7).x + dx, y: F, z: on(2.7).z });
+  const use = async (c: any, id: string, extra: any = {}) => { c.send("tool", { id, yaw: 0, pitch: 0, ...extra }); await sleep(30); return c.got(S2C.tool).at(-1); };
+
+  it("uses the chosen number of monsters and difficulty, and refuses made-up runs", async () => {
+    for (const k of [1, 2, 3]) {
+      await open({ monsters: k, difficulty: "hard" });
+      assert.equal(room.monsters.length, k * MAZES.length);
+      assert.equal(room.rules.difficulty, "hard");
+    }
+    const fake: any = await colyseus.createRoom("hall", { run: { runId: "x", mode: "hyper", difficulty: "hard", monsters: 3, players: [{ seat: "s", id: "victim", loadout: ["horn"], uses: { horn: 99 } }] } });
+    assert.equal(fake.run, null);
+    assert.equal(fake.rules.difficulty, "easy");
+  });
+
+  it("harder runs have wider gaps that can still be jumped", () => {
+    const w = (d: string) => MAZES.flatMap((m: any, i: number) => m.jumps.map(([a, b]: any) => { const q = netsFor(rulesOf({ difficulty: d }))[i].nodes; return Math.hypot(q[a].x - q[b].x, q[a].z - q[b].z); }));
+    const max = (d: string) => Math.max(...w(d));
+    const avg = (d: string) => w(d).reduce((x: number, y: number) => x + y, 0) / w(d).length;
+    assert.ok(avg("easy") < avg("normal") - 0.1 && avg("normal") < avg("hard") - 0.1);
+    assert.ok(max("hard") <= 3.36);
+  });
+
+  it("gives everybody their own place at the start", async () => {
+    const { cs } = await open({}, 6);
+    const at = cs.map((c) => me(c)).map((p) => [dPos(p.x), dPos(p.z)]);
+    for (let i = 0; i < 6; i++) for (let j = 0; j < i; j++) assert.ok(Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1]) > 1.5);
+    assert.deepEqual(cs[0].got(S2C.run)[0].hub, true);
+  });
+
+  it("pays an escape once, on top of the run's own coins, and reports a catch on leaving", async () => {
+    const { cs: [a], players: [p] } = await open({ difficulty: "hard", monsters: 3 });
+    const t = (i: number): any => SECTIONS.find((s: any) => s.id === `tunnel${i}`);
+    for (const i of [1, 2]) { put(a, { x: 0, y: 0, z: t(i).line + 0.4 }, ST.ground); await pose(a, { x: 0, y: 0, z: t(i).line - 0.4 }, ST.ground, 3); }
+    await sleep(120);
+    const done = a.got(S2C.clear).at(-1);
+    const bonus = Math.round(REWARDS.escape * DIFFICULTIES[2].coins * (MONSTERS.coins as any)[3]);
+    assert.equal(done.gained, bonus);
+    const doc: any = await load(p.id);
+    assert.equal(doc.coins, ses(a).profile.coins, "one number of coins in run and hub");
+    assert.deepEqual([doc.hubLast.result, doc.hub.escapes.hard, doc.hubLast.best], ["escaped", 1, true]);
+    a.send("respawn", {});
+    await sleep(40);
+    room.onCaught(a.sessionId, 0);
+    await a.leave();
+    await sleep(80);
+    const after: any = await load(p.id);
+    assert.deepEqual([after.hubLast.result, after.hub.runs, after.hub.escapes.hard], ["caught", 2, 1]);
+  });
+
+  it("only takes the seat's own save", async () => {
+    const { cs: [a], players: [p] } = await open({}, 1);
+    const s = ses(a);
+    s.seat = { ...p, id: "someone-else" };
+    assert.equal(await room.endAttempt(s, "escaped", 1000), null);
+  });
+
+  // --- Tools ---------------------------------------------------------------------------------------
+  it("thrown things land on the pit floor inside the hall, wherever you aim", () => {
+    for (let i = 0; i < 300; i++) {
+      const from = { x: Math.random() * 60 - 30, y: 2.5, z: hall.z0 - 14 - Math.random() * 90 };
+      const { path, hits } = throwPath(0, from, Math.random() * 7, Math.random() * 3 - 1.5, 12, 3);
+      const [x, y, z] = path[hits[0]];
+      assert.ok(Math.abs(x) <= HALL.halfX && z < hall.z0 && z > hall.z1 && (Math.abs(y - F) < 0.3 || Math.abs(y) < 0.3), `${x} ${y} ${z}`);
+    }
+  });
+
+  it("a pebble lures a monster, costs one use, also in the save", async () => {
+    const { cs: [a], players: [p] } = await open({}, 1, { loadout: ["pebbles"], uses: { pebbles: 2 }, upgrades: { bounces: 1 } });
+    put(a, on(2.7), ST.hang);
+    const m = room.monsters[0];
+    Object.assign(m, { x: on(2.7).x + 9, z: on(2.7).z - 9, state: MS.patrol, timer: 0, tripIn: 1e9, pipe: null });
+    assert.deepEqual([(await use(a, "pebbles", { pitch: -1.2 })).ok, a.got(S2C.thrown).length, a.got(S2C.thrown)[0].hits.length], [true, 1, 2]);
+    await sleep(1700);
+    room.tick(1 / 15);
+    assert.equal(m.state, MS.investigate);
+    assert.equal((await load(p.id)).hub.tools.pebbles, 1);
+    assert.equal((await use(a, "pebbles")).ok, true);
+    await sleep(650);
+    assert.equal((await use(a, "pebbles")).reason, "empty");
+    assert.equal((await use(a, "horn")).reason, "empty", "a tool that was not brought does nothing");
+    assert.equal(a.got(S2C.tool).length, 3);
+  });
+
+  it("the horn stuns a monster below, not twice in a row, and never for free", async () => {
+    const { cs: [a] } = await open({}, 1, { loadout: ["horn"], uses: { horn: 3 } });
+    put(a, on(2.7), ST.hang);
+    const m = room.monsters[0];
+    assert.equal((await use(a, "horn")).reason, "nobody");
+    Object.assign(m, { x: on(2.7).x + 1, z: on(2.7).z, state: MS.patrol, timer: 0, tripIn: 1e9, pipe: null });
+    const r = await use(a, "horn");
+    assert.deepEqual([r.ok, r.uses, m.shown], [true, 2, MS.stun]);
+    put(a, under(1), ST.ground);
+    for (let i = 0; i < 30; i++) room.tick(1 / 15);
+    assert.equal(me(a).st, ST.ground, "a stunned monster catches nobody");
+    await sleep(1250);
+    assert.equal((await use(a, "horn")).reason, "nobody");
+    for (let i = 0; i < 60; i++) room.tick(1 / 15);
+    assert.notEqual(m.shown, MS.stun);
+  });
+
+  it("silent boots hide a landing; the hook holds against a push", async () => {
+    const { cs: [a, b] } = await open({}, 2, { loadout: ["boots", "hook"], uses: { boots: 1, hook: 1 } });
+    const at = { x: 0, y: F, z: hall.z0 - 60 };
+    const m = room.monsters[0];
+    Object.assign(m, { x: 8, z: at.z - 14, yaw: Math.PI, state: MS.patrol, timer: 0, tripIn: 1e9, pipe: null });
+    put(a, { ...at, y: F + 0.4 }, ST.air);
+    assert.equal((await use(a, "boots")).ok, true);
+    await pose(a, at, ST.ground);
+    assert.notEqual(m.state, MS.investigate);
+    put(b, on(1.5), ST.hang);
+    assert.equal((await use(b, "hook")).ok, true);
+    room.stepModes(Date.now());
+    assert.ok(me(b).fx & FX.hook);
+    put(a, on(3.5), ST.hang);
+    ses(a).profile.add("coins", 200);
+    a.send("push", { target: b.sessionId });
+    await sleep(30);
+    assert.equal(a.got(S2C.used).at(-1).reason, "hooked");
+  });
+
+  it("the bought rope reaches further than a plain rescue, once per hall", async () => {
+    const { cs: [a, b] } = await open({}, 2, { loadout: ["rope"], uses: {}, upgrades: { reach: 3, rescue: 3 } });
+    put(a, on(2.7), ST.hang);
+    put(b, under(5.4), ST.ground);
+    a.send("help", { target: b.sessionId });
+    await sleep(25);
+    assert.equal(room.rescues.size, 0, "too far for a bare hand");
+    assert.equal((await use(a, "rope")).ok, true);
+    assert.ok(Math.abs([...room.rescues.values()][0].total - 2.4) < 1e-6, "Rescue Speed 3");
+    for (let i = 0; i < 40; i++) room.tick(1 / 15);
+    assert.equal(me(b).st, ST.hang);
+    put(b, under(5.4), ST.ground);
+    await sleep(1000);
+    assert.equal((await use(a, "rope")).reason, "once");
+  });
+
+  // --- Modes -----------------------------------------------------------------------------------------
+  it("Red Light: green is free, moving on red costs the grip, standing still does not", async () => {
+    const { cs: [a, b] } = await open({ mode: "redlight" }, 2);
+    room.stepModes(Date.now());
+    assert.equal(room.state.light, LIGHT.green);
+    put(a, on(1), ST.hang);
+    put(b, on(4), ST.hang);
+    await pose(a, on(1.5), ST.hang, 2.7);
+    room.state.light = LIGHT.red;
+    room.lightSince = Date.now() - 1000;
+    room.lightUntil = Date.now() + 60_000;
+    await pose(b, on(4), ST.hang);
+    await pose(a, on(1.9), ST.hang, 2.7);
+    assert.deepEqual([a.got(S2C.spotted).length, b.got(S2C.spotted).length], [1, 0]);
+    // A browser that ignores it is thrown down by the server.
+    await pose(a, on(2), ST.hang);
+    ses(a).dropUntil = Date.now() - 1;
+    room.stepModes(Date.now());
+    assert.deepEqual([me(a).st, Math.abs(dPos(me(a).y) - F) < 0.1], [ST.ground, true]);
+    assert.equal(me(b).st, ST.hang);
+  });
+
+  it("Chained: links neighbours, lets one dangle below the other, opens when one is caught", async () => {
+    const { cs: [a, b, c] } = await open({ mode: "chained" }, 3);
+    room.stepModes(Date.now());
+    assert.deepEqual([me(a).link, me(b).link, me(c).link], [b.sessionId, c.sessionId, ""]);
+    put(a, on(2.7), ST.hang);
+    put(b, { ...on(2.7), y: on(2.7).y - 4 }, ST.air);
+    put(c, on(1), ST.hang);
+    await pose(b, { ...on(2.7), y: on(2.7).y - CHAIN.dangle }, ST.dangle);
+    assert.equal(me(b).st, ST.dangle);
+    room.onCaught(b.sessionId, 0);
+    room.stepModes(Date.now());
+    assert.deepEqual([me(a).link, me(b).link], [c.sessionId, ""], "the chain closes round the gap");
+    // Without a chain nobody can hang in the air.
+    const solo = await open({}, 1);
+    put(solo.cs[0], on(2.7), ST.air);
+    await pose(solo.cs[0], { ...on(2.7), y: on(2.7).y - 4 }, ST.dangle);
+    assert.notEqual(me(solo.cs[0]).st, ST.dangle);
+  });
+
+  it("Hyper: faster movement is believed, but not in a normal run", async () => {
+    for (const [mode, ok] of [["hyper", true], ["standard", false]] as const) {
+      const { cs: [a] } = await open({ mode });
+      const guard = ses(a).guard;
+      assert.equal(guard.speedFactor, ok ? 1.3 : 1);
+      // 13.5 m/s for 3 s, to and fro in front of the pit, on a clock of its own.
+      let now = Date.now();
+      guard.reset({ x: -10, y: 0, z: hall.z0 - 5 }, now);
+      const seen = new Set<string>();
+      for (let i = 1; i <= 36; i++) {
+        const d = (i * 13.5) / 12;
+        const x = -10 + (d % 40 < 20 ? d % 40 : 40 - (d % 40));
+        seen.add(guard.check({ x, y: 0, z: hall.z0 - 5 }, ST.ground, (now += 1000 / 12)));
+      }
+      assert.deepEqual([...seen], ok ? ["ok"] : [...seen].filter((v) => v), mode);
+      assert.equal(seen.has("ignored"), !ok, mode);
+    }
+  });
+});

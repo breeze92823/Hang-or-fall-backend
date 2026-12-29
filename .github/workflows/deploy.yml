@@ -1,99 +1,81 @@
 name: Deploy to Bloxity Legion
 
+# Tests on every push and pull request; pushes also build the server image and roll it out.
+#   main -> prod channel, dev -> dev channel; stage as well once LEGION_DEPLOY_TOKEN_STAGE exists.
+# Needs LEGION_GAME_ID (variable or secret: hang-or-fall) and LEGION_DEPLOY_TOKEN (secret).
 on:
   push:
     branches: [dev, main]
   pull_request:
     branches: [dev, main]
   workflow_dispatch:
+    inputs:
+      target: { type: choice, options: [staging, prod], default: staging }
 
 env:
   REGISTRY: ghcr.io
-  # Repo variable, set under Settings -> Secrets and variables -> Actions -> Variables.
-  # Must match the lowercase game ID created on the Bloxity "My Games" dashboard
-  # (the client's GAME_SLUG in src/config.js: bowling-roll).
   GAME_ID: ${{ vars.LEGION_GAME_ID || secrets.LEGION_GAME_ID }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.t.outputs.list }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - id: t
+        env:
+          HAS_STAGE: ${{ secrets.LEGION_DEPLOY_TOKEN_STAGE != '' }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo 'list=["${{ inputs.target }}"]' >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_STAGE" = "true" ]; then echo 'list=["prod","staging"]' >> "$GITHUB_OUTPUT"
+          else echo 'list=["prod"]' >> "$GITHUB_OUTPUT"; fi
 
   deploy:
-    # Pull requests only run the tests above; deploys happen on push / manual run.
     if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false # stage can never take prod down with it
+      matrix:
+        target: ${{ fromJSON(needs.test.outputs.targets) }}
+    env:
+      CHANNEL: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      LEGION_URL: ${{ matrix.target == 'staging' && 'https://legion.stage.bloxity.io' || 'https://legion.bloxity.io' }}
+      DEPLOY_TOKEN: ${{ secrets[matrix.target == 'staging' && 'LEGION_DEPLOY_TOKEN_STAGE' || 'LEGION_DEPLOY_TOKEN'] }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set deploy channel
-        id: channel
+      - name: Check settings and name the image
         run: |
-          if [ "${{ github.ref_name }}" = "main" ]; then
-            echo "channel=prod" >> "$GITHUB_OUTPUT"
-          else
-            echo "channel=dev" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Validate required config
-        run: |
-          if [ -z "${GAME_ID}" ]; then
-            echo "::error::LEGION_GAME_ID is not set (Settings > Secrets and variables > Actions > Variables)."
-            exit 1
-          fi
-          if [ -z "${LEGION_DEPLOY_TOKEN}" ]; then
-            echo "::error::Repo secret LEGION_DEPLOY_TOKEN is not set (Settings > Secrets and variables > Actions > Secrets)."
-            exit 1
-          fi
-        env:
-          LEGION_DEPLOY_TOKEN: ${{ secrets.LEGION_DEPLOY_TOKEN }}
-
-      - name: Normalize image name to lowercase
-        run: |
+          [ -n "$GAME_ID" ] || { echo "::error::LEGION_GAME_ID is not set (Settings > Secrets and variables > Actions)."; exit 1; }
+          [ -n "$DEPLOY_TOKEN" ] || { echo "::error::The deploy token for ${{ matrix.target }} is not set."; exit 1; }
+          PREFIX=${{ matrix.target == 'staging' && 'stage-' || '' }}
           echo "GAME_ID=${GAME_ID,,}" >> "$GITHUB_ENV"
-          echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+          echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${GAME_ID,,}-server:${PREFIX}${CHANNEL}-${GITHUB_SHA}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push image
-        uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ env.GAME_ID }}-server:${{ steps.channel.outputs.channel }}-${{ github.sha }}
-
-      # roomSize = players per room (WorldRoom's maxClients, ROOM_MAX_CLIENTS in src/constants.ts);
-      # the Bloxity matchmaker picks the pod capacity itself, so no seatCap is sent.
-      - name: Deploy to Legion
+          tags: ${{ env.IMAGE }}
+      # roomSize = players per room; Bloxity decides itself how many rooms fit a pod.
+      - name: Roll out
         run: |
           ROOM_SIZE=$(grep -oP 'ROOM_MAX_CLIENTS\s*=\s*\K\d+' src/constants.ts)
-          if [ -z "${ROOM_SIZE}" ]; then
-            echo "::error::Could not read ROOM_MAX_CLIENTS from src/constants.ts."
-            exit 1
-          fi
-          curl -sSf -X POST "https://legion.bloxity.io/v1/apps/${GAME_ID}/deploy" \
-            -H "Authorization: Bearer ${LEGION_DEPLOY_TOKEN}" \
-            -H 'Content-Type: application/json' \
-            -d "{\"channel\":\"${CHANNEL}\",\"image\":\"${REGISTRY}/${OWNER}/${GAME_ID}-server:${CHANNEL}-${{ github.sha }}\",\"version\":\"${{ github.sha }}\",\"roomSize\":${ROOM_SIZE}}"
-        env:
-          LEGION_DEPLOY_TOKEN: ${{ secrets.LEGION_DEPLOY_TOKEN }}
-          CHANNEL: ${{ steps.channel.outputs.channel }}
+          [ -n "$ROOM_SIZE" ] || { echo "::error::ROOM_MAX_CLIENTS not found in src/constants.ts."; exit 1; }
+          curl -sSf -X POST "$LEGION_URL/v1/apps/$GAME_ID/deploy" -H "Authorization: Bearer $DEPLOY_TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"channel\":\"$CHANNEL\",\"image\":\"$IMAGE\",\"version\":\"$GITHUB_SHA\",\"roomSize\":$ROOM_SIZE}"
