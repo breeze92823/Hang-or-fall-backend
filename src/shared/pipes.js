@@ -2,6 +2,7 @@
 // used by the player's hanging controller, the pipe meshes, the server's movement
 // checks, the monsters' pipe trips and the maze checker.
 import { HALL } from './layout.js'
+import { shuttleAt } from './hazards.js'
 import { HANG } from './rules.js'
 
 const BEND = 0.5 // metres of pipe a height change takes (two elbows and a riser)
@@ -37,6 +38,22 @@ export class PipeNet {
       B.pipes.push(p)
       return p
     })
+    // What is special about a pipe (hazards.js).
+    for (const id of maze.rust ?? []) this.pipes[id].rust = true
+    for (const id of maze.ice ?? []) this.pipes[id].ice = true
+    for (const q of maze.steam ?? []) this.pipes[q[0]].steam = q
+    this.movers = (maze.movers ?? []).map((spec) => { const p = this.pipes[spec[0]]; p.mover = spec; return { spec, pipe: p, ends: [p.A, p.B].map((n) => [n, n.x, n.z]) } })
+  }
+
+  // Puts the moving pipes where they are at time `t` (hazards.js hazardTime).
+  move(t) {
+    for (const m of this.movers) {
+      const d = shuttleAt(m.spec, t)
+      for (const [n, x, z] of m.ends) {
+        n.x = x + m.spec[1] * d
+        n.z = z + m.spec[2] * d
+      }
+    }
   }
 
   isEnd(n) {
@@ -63,7 +80,7 @@ export class PipeNet {
     let best = null
     let bestD = Infinity
     for (const p of this.pipes) {
-      if (p.id === skip) continue
+      if (p.id === skip || p.off) continue // off: a rusty pipe that broke (browser only)
       const s = Math.min(p.maxS, Math.max(p.minS, (x - p.A.x) * p.dx + (z - p.A.z) * p.dz))
       const px = p.A.x + p.dx * s
       const pz = p.A.z + p.dz * s

@@ -18,6 +18,7 @@ export const PlayerState = schema(
     link: t.string().default(""), // chained runs: the next teammate on the chain
     fx: t.uint8().default(0), // FX bits in shared/run.js: silent boots, safety hook
     emote: t.string().default(""), // Bloxity emote id, "" = none
+    style: t.string().default(""), // what they wear from the hub (looks only)
     done: t.boolean().default(false), // has cleared the stage
     vote: t.uint8().default(0), // VOTE in shared/run.js: where to from here
     emoteN: t.uint8().default(0), // counts up so the same emote can be sent twice

@@ -13,8 +13,9 @@ export const H2S = {
   cancel: 'cancel', // close the Create Party window
   leave: 'leave', // leave the party (Leave button)
   start: 'start', // host: Start Now
-  buy: 'buy', // { n, kind: 'tool'|'refill'|'upgrade'|'shop'|'gift'|'season', id, i }
+  buy: 'buy', // { n, kind: 'tool'|'refill'|'upgrade'|'shop'|'gift'|'season'|'style', id, i }
   loadout: 'loadout', // { n, tools: [ids] }
+  wear: 'wear', // { n, kind, id } put a style on; id '' = none
   video: 'video', // { token } a finished rewarded video
   seen: 'seen', // the result of the last run has been shown
   times: 'times', // { stage } the best times of a stage, for the board

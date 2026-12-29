@@ -3,10 +3,19 @@
 import INFO from './stages/index.js'
 
 export const PER_WORLD = 6 // five stages and a finale
+// `tint` colours the picture in the hub; the looks themselves are in the client's world/looks.js.
 export const WORLDS = [
-  { id: 'pillars', name: 'PILLAR HALLS', title: 'Pillar Halls', about: 'Learn to hang, climb and jump.', badge: ['Pillar Climber', '🧗'] },
+  { id: 'pillars', name: 'PILLAR HALLS', title: 'Pillar Halls', about: 'Learn to hang, climb and jump.', tint: '', badge: ['Pillar Climber', '🧗'] },
+  { id: 'rust', name: 'RUST WORKS', title: 'Rust Works', about: 'Red pipes break when you hang on them too long.', tint: '#b4441e', badge: ['Rust Proof', '🔩'] },
+  { id: 'steam', name: 'STEAM PLANT', title: 'Steam Plant', about: 'Vents blow in a rhythm. Pass while they are quiet.', tint: '#8fa7ab', badge: ['Full Steam', '♨️'] },
+  { id: 'flood', name: 'FLOODED CISTERNS', title: 'Flooded Cisterns', about: 'Water slows you down, and they hear every splash.', tint: '#1f7f6c', badge: ['Dry Feet', '💧'] },
+  { id: 'ice', name: 'COLD STORAGE', title: 'Cold Storage', about: 'Hands slip off blue pipes when you stop.', tint: '#5b9fd0', badge: ['Cold Hands', '❄️'] },
+  { id: 'dark', name: 'BLACKOUT WING', title: 'Blackout Wing', about: 'The lamps are dead. Listen for them.', tint: '#0b0c14', badge: ['Night Shift', '🔦'] },
+  { id: 'machine', name: 'MACHINE HALLS', title: 'Machine Halls', about: 'Yellow pipes travel. Wait for them, ride them.', tint: '#c39a1c', badge: ['Part of the Machine', '⚙️'] },
+  { id: 'nest', name: 'THE NEST', title: 'The Nest', about: 'Everything at once, where they sleep.', tint: '#7d1a1f', badge: ['Out of the Nest', '🥚'] },
 ]
-export const STAGES = INFO.map((q, i) => {
+export const STAGES = INFO.slice(0, WORLDS.length * PER_WORLD).map((q, i) => {
+  // `monsters`: at least so many, whatever the team chose.
   const world = Math.floor(i / PER_WORLD)
   const step = (i % PER_WORLD) + 1
   return { ...q, n: i + 1, world, step, code: `${world + 1}-${step}`, finale: step === PER_WORLD, par: Math.ceil((q.expert * 1.65) / 5) * 5 }

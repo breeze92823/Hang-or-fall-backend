@@ -45,6 +45,8 @@ export const S2C = {
   used: 'used', // { ability, ok, reason, wait } answer to push / scare / help
   noise: 'noise', // [x, z] something loud on the floor
   revive: 'revive', // { ok, reason }
+  pipe: 'pipe', // { id, back } a rusty pipe broke; it is back after so many s
+  slip: 'slip', // { why: 'steam' | 'ice' | 'rust' } the server says: you cannot hold on there
   notice: 'notice', // { text }
   replaced: 'replaced', // the same player came in again somewhere else: this connection is over
   knobs: 'knobs', // live event values

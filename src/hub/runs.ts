@@ -22,6 +22,7 @@ export interface RunPlayer {
   name: string;
   loadout: string[]; // tool ids, in slot order
   uses: Record<string, number>; // how many of each are left
+  style?: string; // style ids, separated by blanks (hub config STYLES)
   upgrades: Record<string, number>; // upgrade id -> level 0..3 (values: shared/config.js upgradeValue)
 }
 export interface RunConfig {

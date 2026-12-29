@@ -10,7 +10,7 @@ import { BOARD_REFRESH, HUB_MAX_CLIENTS, HUB_RECONNECT_SECONDS, VIDEO_COINS, WAL
 import { SPAWN, inside, padAt } from "./shared/layout.js";
 import { H2S, S2H } from "./shared/protocol.js";
 import { DEV, devId } from "./env.js";
-import { buy, setLoadout } from "./economy.js";
+import { buy, setLoadout, wear } from "./economy.js";
 import { Pads } from "./pads.js";
 import { reportPlayer } from "./report.js";
 import { endStubRun, openRun, type RunConfig } from "./runs.js";
@@ -178,7 +178,7 @@ export class HubRoom extends Room<{ state: HubState }> {
     const players = await Promise.all(members.map(async (sid): Promise<any> => {
       const s = this.sessions.get(sid)!;
       const save = (await load(s.id)).hub;
-      return { seat: randomUUID(), id: s.id, name: this.state.players.get(sid)?.name ?? "Player", loadout: save.loadout, uses: Object.fromEntries(save.loadout.map((t) => [t, save.tools[t] ?? 0])), upgrades: save.upgrades };
+      return { seat: randomUUID(), id: s.id, name: this.state.players.get(sid)?.name ?? "Player", loadout: save.loadout, uses: Object.fromEntries(save.loadout.map((t) => [t, save.tools[t] ?? 0])), upgrades: save.upgrades, style: Object.values(save.wear).filter(Boolean).join(" ") };
     }));
     const run: RunConfig = {
       runId: randomUUID(), kind: pad.size === 1 ? "solo" : "party", map: worldOf(pad.stage).id, stage: pad.stage, mode: pad.mode, difficulty: pad.difficulty, monsters: pad.monsters,
@@ -223,6 +223,7 @@ export class HubRoom extends Room<{ state: HubState }> {
       if (!stageOf(m?.stage)) return;
       client.send(S2H.times, { stage: m.stage, rows: await times(m.stage).catch((): null => null) });
     },
+    [H2S.wear]: (client: Client, m: any) => this.change(client, m, (save) => wear(save, m?.kind, m?.id)),
     [H2S.seen]: async (client: Client) => {
       const s = this.sessions.get(client.sessionId);
       if (!s?.doc?.hubLast) return;

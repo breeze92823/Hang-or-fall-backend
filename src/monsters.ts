@@ -1,6 +1,7 @@
 import { HALL, gridZ, pillarsOf, pitEnd, pitStart, laddersOf } from "./shared/layout.js";
 import { pillarHit } from "./shared/pipes.js";
 import { HANG, MONSTER as M, MS, ST } from "./shared/rules.js";
+import { FLOOD } from "./shared/hazards.js";
 import type { Place, Vec } from "./guard.js";
 
 // What a monster needs to know about a player.
@@ -45,6 +46,7 @@ export class Monster {
   private swingFor = 0;
   private folk: Prey[] = []; // everyone in this hall, also on the platforms
 
+  private climb = 1; // time between pipe trips, times this
   // Air horn.
   stunFor = 0;
   private immuneFor = 0;
@@ -52,6 +54,11 @@ export class Monster {
 
   constructor(private place: Place, readonly index: number, private rule = { speed: 1, sight: 1, hear: 1 }) {
     this.hall = place.layout.hall;
+    const maze: any = place.layout.maze;
+    // Water carries every sound; deeper worlds have monsters that climb more often.
+    if (maze?.flood) this.rule = { ...rule, hear: rule.hear * FLOOD.hear };
+    this.climb = maze?.climb ?? 1;
+    this.tripIn *= this.climb;
     this.pillars = pillarsOf(this.hall);
     const z = this.hall.z0 + (index % 2 ? gridZ(this.hall.rows - 4) : gridZ(1)) - 2.7;
     this.x = index % 2 ? 11 : index ? -16 : 3;
@@ -415,7 +422,7 @@ export class Monster {
     this.y = this.from.y + (F - this.from.y) * k * k;
     if (k >= 1) {
       this.y = F;
-      this.tripIn = rand(M.climbEvery[0], M.climbEvery[1]);
+      this.tripIn = rand(M.climbEvery[0], M.climbEvery[1]) * this.climb;
       this.newPatrol();
     }
     return "";

@@ -6,6 +6,7 @@ import { Guard, placeOf, type Place, type Vec } from "../guard.js";
 import { closeRun, endRun, knownRun, type RunConfig, type RunPlayer } from "../hub/runs.js";
 import { load as loadSave, update as updateSave } from "../hub/store.js";
 import { TOOLS, TOOL_VALUES, upgradeValue } from "../hub/shared/config.js";
+import { ICE, RUST, STEAM, hazardTime, steamPhase } from "../shared/hazards.js";
 import { CHAIN, FX, LIGHT, STUD, TOOL, VOTE, VOTE_SECONDS, rulesOf } from "../shared/run.js";
 import { STEP, throwPath } from "../tools.js";
 import { Monster, type Prey } from "../monsters.js";
@@ -55,6 +56,8 @@ class Session {
   // Red light: how far they moved on red, and until when they must let go.
   moved = 0;
   dropUntil = 0;
+  still = 0; // s without moving on ice
+  burnt = 0; // s in steam
 
   constructor(readonly client: Client, now: number, at: Vec, place: Place, pace: number) {
     this.guard = new Guard(at, now, place, pace);
@@ -138,9 +141,12 @@ export class HallRoom extends Room<{ state: HallState }> {
     this.place = place;
     this.state.stage = n;
     this.noises.length = 0;
+    this.rust.clear();
+    const maze: any = place.layout.maze;
+    this.dangers = { rust: new Set(maze.rust ?? []), ice: new Set(maze.ice ?? []), steam: new Map((maze.steam ?? []).map((q: [number, number, number]) => [q[0], q])) };
     this.monsters = [];
     this.state.monsters.clear();
-    for (let i = 0; i < this.rules.monsters; i++) {
+    for (let i = 0; i < Math.max(this.rules.monsters, stageOf(n)?.monsters ?? 1); i++) {
       const m = new Monster(place, i, this.rules.monster);
       this.monsters.push(m);
       const s = new MonsterState();
@@ -185,7 +191,7 @@ export class HallRoom extends Room<{ state: HallState }> {
       for (const r of [...this.rescues.values()]) this.endRescue(r, "left");
       await Promise.all([...this.sessions.values()].map((s) => this.endAttempt(s, s.attempt.caught ? "caught" : "left")));
       await this.setStage(n);
-      this.broadcast(S2C.stage, { n });
+      this.broadcast(S2C.stage, { n, now: Date.now() });
       for (const [id, s] of this.sessions) {
         s.guard.at = this.place;
         s.nextOpen = false;
@@ -250,9 +256,10 @@ export class HallRoom extends Room<{ state: HallState }> {
     this.sessions.set(client.sessionId, s);
     s.expect = { at, until: Date.now() + 4000 };
     s.seat = seat;
+    p.style = seat?.style ?? "";
     if (seat) s.uses = this.seatUses.get(seat.seat!) ?? s.uses;
     client.send(S2C.knobs, knobValues());
-    client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, stage: this.place.n, hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
+    client.send(S2C.run, { mode: this.rules.mode, difficulty: this.rules.difficulty, monsters: this.rules.monsters, stage: this.place.n, now: Date.now(), broken: this.brokenPipes(), hub: !!this.run, tools: this.toolList(s), at: [at.x, at.z] });
     void this.setIdentity(client, auth ?? { id: "", name: "", carriedFrom: [] });
   }
 
@@ -278,7 +285,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     client.send(S2C.profile, s.profile.view());
     if (s.missed) {
       s.missed = false;
-      client.send(S2C.stage, { n: this.place.n });
+      client.send(S2C.stage, { n: this.place.n, now: Date.now() });
       const at = this.posOf(p);
       return client.send(S2C.spawned, { x: at.x, y: 0, z: at.z, revived: false, shield: 0 });
     }
@@ -478,6 +485,57 @@ export class HallRoom extends Room<{ state: HallState }> {
       if (save) void updateSave(save, (q) => { q.tools[id] = Math.max(0, (q.tools[id] ?? 0) - 1); return {}; }).catch((e) => console.warn("[room] tool use not saved", e));
     }
     client.send(S2C.tool, { id, ok: true, uses: s.uses.get(id), time });
+  }
+
+  // --- Dangers of the later worlds (shared/hazards.js) ---------------------------------------------------
+  private dangers = { rust: new Set<number>(), ice: new Set<number>(), steam: new Map<number, [number, number, number]>() };
+  private rust = new Map<number, { held: number; seen: number; until: number }>(); // red pipes somebody touched
+  // Every browser lets go by itself; this makes sure of it, a little later.
+  private stepHazards(dt: number, now: number) {
+    const { net } = this.place;
+    const t = hazardTime(now, this.rules.pace);
+    net.move(t);
+    const { rust, ice, steam } = this.dangers;
+    if (!rust.size && !ice.size && !steam.size) return;
+    for (const [id, r] of this.rust) {
+      if (r.until ? now > r.until : now - r.seen > RUST.forget * 1000) this.rust.delete(id);
+    }
+    for (const [sid, p] of this.state.players) {
+      const s = this.sessions.get(sid);
+      if (!s || p.away || (p.st !== ST.hang && p.st !== ST.rescuer)) continue;
+      const at = this.posOf(p);
+      const hit: any = net.nearest(at.x, at.y + HANG.reach, at.z, 0.6, 0.6, 0.6);
+      if (!hit) continue;
+      const id = hit.pipe.id;
+      const safe = p.shield || now < s.hookUntil;
+      if (rust.has(id)) {
+        const r = this.rust.get(id) ?? this.rust.set(id, { held: 0, seen: now, until: 0 }).get(id)!;
+        r.seen = now;
+        if (r.until) {
+          // Broken under them, and they still claim to hang there.
+          if (r.until - now < (RUST.back - 0.8) * 1000 && !safe) this.letGo(s, p, "rust");
+        } else if ((r.held += dt * this.rules.pace) > RUST.hold) {
+          r.until = now + RUST.back * 1000;
+          this.broadcast(S2C.pipe, { id, back: RUST.back });
+        }
+      }
+      const jet = steam.get(id);
+      s.burnt = jet && !safe && Math.abs(hit.s - jet[1]) < STEAM.reach * 0.7 && steamPhase(jet, t) === 2 ? s.burnt + dt : 0;
+      s.still = ice.has(id) && !safe && p.st === ST.hang && dSpeed(p.sp) < ICE.slow ? s.still + dt * this.rules.pace : 0;
+      if (s.burnt > 0.5) this.letGo(s, p, "steam");
+      else if (s.still > ICE.hold + 1) this.letGo(s, p, "ice");
+    }
+  }
+  private brokenPipes() {
+    const now = Date.now();
+    return [...this.rust].filter(([, r]) => r.until > now).map(([id, r]) => [id, (r.until - now) / 1000]);
+  }
+  private letGo(s: Session, p: PlayerState, why: string) {
+    s.burnt = s.still = 0;
+    s.client.send(S2C.slip, { why });
+    s.dropUntil ||= Date.now() + LIGHT.dropTime * 1000;
+    this.cancelRescuesOf(s.client.sessionId, "moved");
+    void p;
   }
 
   // --- Red Light Green Light, chain, noises: once per tick ------------------------------------------------
@@ -1029,6 +1087,7 @@ export class HallRoom extends Room<{ state: HallState }> {
         this.onCaught(hit, i);
       }
     });
+    this.stepHazards(dt, now);
     this.stepRescues(dt);
     this.stepModes(now);
     if (this.run) this.countVotes(now);

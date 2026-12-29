@@ -13,7 +13,7 @@ import { DEV } from "./env.js";
 // Coins are one number everywhere. Every change is one conditional database update: it only
 // lands when nobody changed the save meanwhile and the Coins are really there, so two servers,
 // two tabs or a double click can never spend twice.
-export type Save = ReturnType<typeof blankSave> & { tools: Record<string, number>; upgrades: Record<string, number>; escapes: Record<string, number>; stages: Record<string, StageSave> };
+export type Save = ReturnType<typeof blankSave> & { tools: Record<string, number>; upgrades: Record<string, number>; escapes: Record<string, number>; stages: Record<string, StageSave>; styles: string[] };
 export interface StageSave { s: number; b?: number; n: number } // stars (bits), best time in a standard run (ms), clears
 export interface HubDoc {
   _id: string;
@@ -74,6 +74,8 @@ const memDoc = (id: string) => memory.get(id) ?? memory.set(id, { _id: id }).get
 function complete(raw?: Partial<Save>): Save {
   const s = { ...blankSave(), ...structuredClone(raw ?? {}) } as Save;
   s.stages = { ...s.stages };
+  s.styles = [...(s.styles ?? [])];
+  s.wear = { ...blankSave().wear, ...s.wear };
   s.escapes = { ...blankSave().escapes, ...s.escapes };
   if (s.season !== SEASON.id) Object.assign(s, { season: SEASON.id, xp: 0, tier: 0 });
   return s;

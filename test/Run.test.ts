@@ -11,6 +11,7 @@ import type { HallRoom } from "../src/rooms/HallRoom.js";
 import { HALL } from "../src/shared/layout.js";
 import { STAGES, STAGE_COINS, STAR, countStars, nextStage, stageCoins, stageUnlocked, starsFor } from "../src/shared/stages.js";
 import { S2C, dPos, packPose, qPos } from "../src/shared/protocol.js";
+import { ICE, RUST, SHUTTLE, STEAM, hazardTime, shuttleAt, steamPhase } from "../src/shared/hazards.js";
 import { CHAIN, FX, LIGHT, rulesOf } from "../src/shared/run.js";
 import { HANG, MS, ST } from "../src/shared/rules.js";
 import { throwPath } from "../src/tools.js";
@@ -152,7 +153,7 @@ describe("runs from the hub", () => {
     await sleep(120);
     assert.deepEqual([room.place.n, room.state.stage, room.state.go], [2, 2, 0]);
     for (const x of [a, b, c]) {
-      assert.deepEqual(x.got(S2C.stage).at(-1), { n: 2 });
+      assert.equal(x.got(S2C.stage).at(-1).n, 2);
       assert.deepEqual([me(x).done, me(x).vote, dPos(me(x).z) > 0], [false, 0, true]);
     }
     assert.ok(room.monsters.every((m: any) => m.z < room.place.layout.hall.z0));
@@ -173,7 +174,7 @@ describe("runs from the hub", () => {
     assert.equal(ses(b).missed, true);
     room.onReconnect(ses(b).client);
     await sleep(40);
-    assert.deepEqual(b.got(S2C.stage).at(-1), { n: 2 });
+    assert.equal(b.got(S2C.stage).at(-1).n, 2);
     assert.equal(ses(b).missed, false);
   });
 
@@ -321,6 +322,89 @@ describe("runs from the hub", () => {
   });
 
   // --- Modes -----------------------------------------------------------------------------------------
+  // The first stage that has a danger, with one of its pipes.
+  const stageWith = async (key: string) => {
+    for (const { n } of STAGES) { const p = await placeOf(n, rulesOf(null)); const m: any = p.layout.maze; if (m[key]?.length) return { n, place: p, list: m[key] as any[] }; }
+    throw new Error(`no stage with ${key}`);
+  };
+  const hold = (pl: any, id: number, s: number) => { const q = pl.net.pointAt(pl.net.pipes[id], s); return { x: q.x, y: q.y - HANG.reach, z: q.z }; };
+
+  it("Rust: a red pipe breaks for everybody, drops who stays, and comes back", async () => {
+    const w = await stageWith("rust");
+    const { cs: [a, b] } = await open({ stage: w.n }, 2);
+    const at = hold(room.place, w.list[0], 2.7);
+    put(a, at, ST.hang);
+    const wait = async (s: number, step = 0.1) => { for (let t = 0; t < s; t += step) { room.stepHazards(step, Date.now()); } await sleep(20); };
+    await wait(RUST.hold - 0.3);
+    assert.equal(b.got(S2C.pipe).length, 0, "long enough to cross");
+    await wait(0.5);
+    assert.deepEqual([a.got(S2C.pipe)[0].id, b.got(S2C.pipe).length], [w.list[0], 1]);
+    // Somebody who claims to hang on is taken down.
+    const r = room.rust.get(w.list[0]);
+    r.until = Date.now() + 3000;
+    await wait(0.1);
+    assert.equal(a.got(S2C.slip).at(-1).why, "rust");
+    assert.ok(ses(a).dropUntil > 0);
+    r.until = Date.now() - 1;
+    await wait(0.1);
+    assert.ok(!room.rust.get(w.list[0])?.until, "whole again");
+  });
+
+  it("Steam: harmless while quiet, takes the grip while blowing; the hook holds", async () => {
+    const w = await stageWith("steam");
+    const { cs: [a] } = await open({ stage: w.n }, 1);
+    const jet = w.list[0];
+    put(a, hold(room.place, jet[0], jet[1]), ST.hang);
+    const when = (phase: number) => { let t = Date.now(); while (steamPhase(jet, hazardTime(t)) !== phase) t += 20; return t + 60; };
+    const quiet = when(0);
+    for (let i = 0; i < 8; i++) room.stepHazards(0.1, quiet);
+    assert.equal(ses(a).burnt, 0);
+    const blow = when(2);
+    ses(a).hookUntil = blow + 5000;
+    for (let i = 0; i < 8; i++) room.stepHazards(0.1, blow);
+    assert.equal(ses(a).dropUntil, 0, "clipped on");
+    ses(a).hookUntil = 0;
+    for (let i = 0; i < 8; i++) room.stepHazards(0.1, blow);
+    await sleep(20);
+    assert.equal(a.got(S2C.slip).at(-1).why, "steam");
+    assert.ok(STEAM.period - STEAM.on > 2);
+  });
+
+  it("Ice: hanging still slips, climbing on does not", async () => {
+    const w = await stageWith("ice");
+    const { cs: [a] } = await open({ stage: w.n }, 1);
+    put(a, hold(room.place, w.list[0], 2), ST.hang);
+    me(a).sp = 40;
+    for (let i = 0; i < 60; i++) room.stepHazards(0.1, Date.now());
+    assert.equal(ses(a).dropUntil, 0);
+    me(a).sp = 0;
+    for (let i = 0; i < (ICE.hold + 1.2) * 10; i++) room.stepHazards(0.1, Date.now());
+    assert.ok(ses(a).dropUntil > 0);
+  });
+
+  it("Moving pipes: the server knows where they are, so you can hang on them", async () => {
+    const w = await stageWith("movers");
+    const { cs: [a] } = await open({ stage: w.n }, 1);
+    const [id] = w.list[0];
+    const { net } = room.place;
+    const far = Date.now() + 1000 * SHUTTLE.period;
+    const xs = [0, 0.25, 0.5, 0.75].map((k) => { room.stepHazards(0.07, far + k * SHUTTLE.period * 1000); return [net.pipes[id].A.x, net.pipes[id].A.z]; });
+    assert.ok(xs.some(([x, z]) => Math.hypot(x - xs[0][0], z - xs[0][1]) > SHUTTLE.swing * 0.9), "it travels");
+    room.stepHazards(0.07, Date.now());
+    const at = hold(room.place, id, 1.2);
+    put(a, at, ST.air);
+    await pose(a, at, ST.hang);
+    assert.equal(me(a).st, ST.hang);
+    assert.ok(Math.abs(shuttleAt(w.list[0], 12.3)) <= SHUTTLE.swing);
+    assert.equal(net.pipes[id].len.toFixed(1), (SHUTTLE.half * 2).toFixed(1));
+  });
+
+  it("deeper stages have at least their own number of monsters", async () => {
+    const deep = STAGES.find((s) => s.monsters > 1)!;
+    await open({ stage: deep.n, monsters: 1 });
+    assert.equal(room.monsters.length, deep.monsters);
+  });
+
   it("Red Light: green is free, moving on red costs the grip, standing still does not", async () => {
     const { cs: [a, b] } = await open({ mode: "redlight" }, 2);
     room.stepModes(Date.now());

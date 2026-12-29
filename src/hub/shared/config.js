@@ -90,6 +90,25 @@ export const SHOP = [
   { id: 'crate', name: 'SUPPLY CRATE', price: 260, crate: 3, text: '+3 uses for every tool you have unlocked.' },
 ]
 
+// --- Style: only looks, never an advantage. Coins like everything else -------------------------
+// `grip`: what flies when a hand takes hold; `rope`: the colour of the rescue rope; `finish`:
+// what happens over your head when you clear a stage. The whole team sees them.
+export const STYLES = [
+  { id: 'grip-sparks', kind: 'grip', name: 'SPARKS', price: 600, colors: ['#ffdf8a', '#ff9a3c'], text: 'Sparks at every grip.' },
+  { id: 'grip-frost', kind: 'grip', name: 'FROST', price: 900, colors: ['#e8f8ff', '#8fd3ff'], text: 'A puff of ice crystals.' },
+  { id: 'grip-embers', kind: 'grip', name: 'EMBERS', price: 1200, colors: ['#ff5a2a', '#ffb02e'], text: 'Glowing embers fall from your hands.' },
+  { id: 'grip-gold', kind: 'grip', name: 'GOLD DUST', price: 2200, colors: ['#ffd62e', '#fff3b0'], text: 'Leave gold on every pipe.' },
+  { id: 'grip-star', kind: 'grip', name: 'STARDUST', price: 3500, colors: ['#c79bff', '#7ff6f2', '#ffffff'], text: 'A trail out of this world.' },
+  { id: 'rope-red', kind: 'rope', name: 'RED ROPE', price: 300, colors: ['#d8392b'], text: 'A bright red rescue rope.' },
+  { id: 'rope-neon', kind: 'rope', name: 'NEON ROPE', price: 800, colors: ['#3dfff0'], text: 'Nobody misses this one in the dark.' },
+  { id: 'rope-steel', kind: 'rope', name: 'STEEL CABLE', price: 1200, colors: ['#aab4bc'], text: 'For heavy friends.' },
+  { id: 'rope-gold', kind: 'rope', name: 'GOLDEN ROPE', price: 2500, colors: ['#ffcf3a'], text: 'Rescue in style.' },
+  { id: 'finish-confetti', kind: 'finish', name: 'CONFETTI', price: 500, colors: ['#ff5a4f', '#ffd23f', '#5cd3ff', '#48d66a'], text: 'Confetti when you clear a stage.' },
+  { id: 'finish-fireworks', kind: 'finish', name: 'FIREWORKS', price: 1500, colors: ['#ff8a3c', '#ffe08a', '#ff5ad0'], text: 'A small firework under the ceiling.' },
+  { id: 'finish-coins', kind: 'finish', name: 'COIN RAIN', price: 2400, colors: ['#ffd62e'], text: 'It rains gold. Only for show!' },
+]
+export const STYLE_KINDS = { grip: 'GRIP EFFECT', rope: 'RESCUE ROPE', finish: 'FINISH EFFECT' }
+
 // --- Free coins -------------------------------------------------------------------------------
 export const GIFTS = [25, 35, 45, 60, 75, 90, 150] // by day of the streak; the last one repeats
 export const VIDEO_COINS = 40 // a rewarded video, only inside Bloxity
@@ -133,7 +152,7 @@ export const upgradeValue = (id, level = 0) => byId(UPGRADES, id).values[Math.ma
 export const upgradePrice = (level) => UPGRADE_PRICES[level] ?? null // price of the step after `level`
 export const toolText = (tool, upgrades = {}) => tool.text.replace('{boots}', upgradeValue('silent', upgrades.silent)).replace('{hook}', upgradeValue('hold', upgrades.hold))
 
-export const blankSave = () => ({ tools: { pebbles: 5 }, loadout: ['pebbles'], slots: LOADOUT.open, upgrades: {}, cash2: false, stages: {}, escapes: { easy: 0, normal: 0, hard: 0 }, runs: 0, giftDay: -1, giftStreak: 0, xp: 0, tier: 0, season: SEASON.id })
+export const blankSave = () => ({ tools: { pebbles: 5 }, loadout: ['pebbles'], slots: LOADOUT.open, upgrades: {}, cash2: false, stages: {}, styles: [], wear: { grip: '', rope: '', finish: '' }, escapes: { easy: 0, normal: 0, hard: 0 }, runs: 0, giftDay: -1, giftStreak: 0, xp: 0, tier: 0, season: SEASON.id })
 export const totalEscapes = (save) => Object.values(save.escapes).reduce((a, b) => a + b, 0)
 export const modeUnlocked = (save, id) => { const m = byId(MODES, id); return !!m && totalEscapes(save) >= m.needs }
 export const difficultyUnlocked = (save, id) => { const d = byId(DIFFICULTIES, id); return !!d && (!d.needs || (save.escapes[d.needs.difficulty] ?? 0) >= d.needs.escapes) }
@@ -149,6 +168,7 @@ export function cleanSettings(raw, save) {
   if (difficultyUnlocked(save, raw.difficulty)) s.difficulty = raw.difficulty
   if (Number.isInteger(raw.size)) s.size = Math.max(PARTY.min, Math.min(PARTY.max, raw.size))
   if (Number.isInteger(raw.monsters)) s.monsters = Math.max(MONSTERS.min, Math.min(MONSTERS.max, raw.monsters))
+  s.monsters = Math.max(s.monsters, stageOf(s.stage).monsters ?? 1)
   return s
 }
 export const applied = (run) => ({

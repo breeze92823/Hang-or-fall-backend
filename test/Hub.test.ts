@@ -5,10 +5,10 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 import type appConfig from "../src/app.config.js";
 import { __setBloxityForTest } from "../src/bloxity.js";
 import { __setPlayersForTest } from "../src/db.js";
-import { buy, setLoadout } from "../src/hub/economy.js";
+import { buy, wear, setLoadout } from "../src/hub/economy.js";
 import type { HubRoom } from "../src/hub/HubRoom.js";
 import { endRun, openRun } from "../src/hub/runs.js";
-import { HUB_ROOM, PARTY, blankSave, cleanSettings, difficultyUnlocked, escapeCoins, modeUnlocked } from "../src/hub/shared/config.js";
+import { STYLES, STYLE_KINDS, HUB_ROOM, PARTY, blankSave, cleanSettings, difficultyUnlocked, escapeCoins, modeUnlocked } from "../src/hub/shared/config.js";
 import { PADS } from "../src/hub/shared/layout.js";
 import { H2S, PAD, S2H } from "../src/hub/shared/protocol.js";
 import { addTime, boards, finishRun, load, update } from "../src/hub/store.js";
@@ -88,6 +88,18 @@ describe("hub", () => {
       assert.equal(buy(s, "gift", "", 0, 100 * D + 5), "claimed");
       assert.deepEqual(buy(s, "gift", "", 0, 101 * D), { coins: 35 });
       assert.deepEqual(buy(s, "gift", "", 0, 104 * D), { coins: 25 });
+    });
+    it("styles cost coins, only once, and only owned ones can be worn", () => {
+      const s: any = blankSave();
+      assert.equal(wear(s, "grip", "grip-gold"), "locked");
+      assert.deepEqual(buy(s, "style", "grip-gold", 0), { coins: -2200 });
+      assert.equal(s.wear.grip, "grip-gold");
+      assert.equal(buy(s, "style", "grip-gold", 0), "owned");
+      assert.equal(wear(s, "rope", "grip-gold"), "locked");
+      assert.equal(wear(s, "toString", ""), "unknown");
+      assert.deepEqual(wear(s, "grip", ""), {});
+      assert.equal(s.wear.grip, "");
+      assert.ok(STYLES.every((q: any) => q.price > 0 && q.kind in STYLE_KINDS));
     });
     it("cleans party settings and unlocks modes and Hard", () => {
       const s: any = blankSave();

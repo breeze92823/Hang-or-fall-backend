@@ -7,8 +7,9 @@ import { loadStage } from "./shared/stages.js";
 // and difficulty (harder runs have wider gaps).
 export interface Place { n: number; layout: Layout; net: PipeNet }
 const places = new Map<string, Promise<Place>>();
-export function placeOf(n: number, rule: { gapExtra: number; gapMax: number } | null = null): Promise<Place> {
-  const key = `${n}/${rule?.gapExtra ?? 0}`;
+export function placeOf(n: number, rule: { gapExtra: number; gapMax: number; pace?: number } | null = null): Promise<Place> {
+  // The pace too: moving pipes run faster in Hyper, and rooms share the graph.
+  const key = `${n}/${rule?.gapExtra ?? 0}/${rule?.pace ?? 1}`;
   let p = places.get(key);
   if (!p) {
     p = loadStage(n).then((maze: any) => {

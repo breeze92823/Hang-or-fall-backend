@@ -1,4 +1,4 @@
-import { GIFTS, LOADOUT, MAX_USES, SEASON, SHOP, TOOLS, UPGRADES, byId, upgradePrice } from "./shared/config.js";
+import { GIFTS, LOADOUT, MAX_USES, SEASON, SHOP, STYLES, STYLE_KINDS, TOOLS, UPGRADES, byId, upgradePrice } from "./shared/config.js";
 import { utcDay } from "../profile.js";
 import type { Change, Save } from "./store.js";
 
@@ -53,6 +53,14 @@ export function buy(save: Save, kind: unknown, id: unknown, i: unknown, now = Da
     } else give(save, s.give);
     return { coins: -s.price };
   }
+  if (kind === "style") {
+    const s: any = byId(STYLES, id);
+    if (!s) return "unknown";
+    if (save.styles.includes(s.id)) return "owned";
+    save.styles.push(s.id);
+    (save.wear as any)[s.kind] = s.id; // bought to be worn
+    return { coins: -s.price };
+  }
   if (kind === "gift") {
     const day = utcDay(now);
     if (save.giftDay >= day) return "claimed";
@@ -69,6 +77,13 @@ export function buy(save: Save, kind: unknown, id: unknown, i: unknown, now = Da
     return { coins: t.coins ?? 0 };
   }
   return "unknown";
+}
+
+export function wear(save: Save, kind: unknown, id: unknown): Change | string {
+  if (typeof kind !== "string" || !Object.hasOwn(STYLE_KINDS, kind)) return "unknown";
+  if (id !== "" && (!save.styles.includes(id as string) || (byId(STYLES, id) as any)?.kind !== kind)) return "locked";
+  (save.wear as any)[kind] = id;
+  return {};
 }
 
 export function setLoadout(save: Save, tools: unknown): Change | string {
