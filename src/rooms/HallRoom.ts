@@ -1161,6 +1161,7 @@ export class HallRoom extends Room<{ state: HallState }> {
     }
     this.state.t = stamp(performance.now());
     const boost = Number(knob("monsterSpeed")) || 1;
+    if (near) Monster.separate(this.monsters, dt);
     if (near) this.monsters.forEach((m, i) => {
       const partnerUp = this.monsters.some((q) => q !== m && q.onPipe);
       const hit = m.step(dt * this.rules.pace * (m.onPipe ? 1 : boost), prey, !partnerUp);

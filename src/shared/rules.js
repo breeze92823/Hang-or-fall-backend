@@ -59,7 +59,9 @@ export const GUARD = {
 // --- Monsters ----------------------------------------------------------------------------
 export const MONSTER = {
   perArea: 2,
-  radius: 0.8,
+  radius: 1.0, // room it keeps to pillars and walls
+  apart: 3.2, // m two of them keep between each other on the floor ...
+  apartSpeed: 1.6, // ... by stepping aside this fast (m/s)
   patrolSpeed: 2.6,
   investigateSpeed: 5.2,
   chaseSpeed: 7.4, // faster than a running player
@@ -88,7 +90,8 @@ export const MONSTER = {
   dropWarnTime: 1.0,
   dropTime: 1.0,
   pipeCatchRange: 1.35,
-  length: 2.5, // hands to feet when hanging
+  pillarStop: 0.9, // m before a pillar where it turns round on a pipe (its knees need the room)
+  length: 4.4, // hands to feet when hanging
 }
 
 // --- Rescue ---------------------------------------------------------------------------------

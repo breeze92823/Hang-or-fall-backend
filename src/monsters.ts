@@ -324,6 +324,29 @@ export class Monster {
     return left;
   }
 
+  // Two of them never stand inside each other: the one further from its goal steps aside.
+  static separate(list: Monster[], dt: number) {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const a = list[i]!;
+      const b = list[j]!;
+      if (a.onPipe || b.onPipe) continue;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const d = Math.hypot(dx, dz);
+      if (d >= M.apart) continue;
+      const step = Math.min(M.apartSpeed * dt, M.apart - d);
+      const ux = d > 0.01 ? dx / d : 1;
+      const uz = d > 0.01 ? dz / d : 0;
+      const busy = (m: Monster) => m.stunFor > 0 || m.state === MS.catch || m.state === MS.rest;
+      const far = (m: Monster) => (busy(m) ? -1 : Math.hypot(m.goal.x - m.x, m.goal.z - m.z));
+      const [m, s] = far(a) > far(b) ? [a, -1] : [b, 1];
+      if (busy(m)) continue;
+      const p = m.keepOut({ x: m.x + ux * step * s, y: F, z: m.z + uz * step * s });
+      m.x = p.x;
+      m.z = p.z;
+    }
+  }
+
   private keepOut(p: Vec): Vec {
     const m = M.radius + 0.2;
     p.x = Math.max(-HALL.halfX + m, Math.min(HALL.halfX - m, p.x));
@@ -391,14 +414,16 @@ export class Monster {
       this.s += this.dir * M.swingSpeed * dt;
       this.speed = M.swingSpeed;
       const p = this.pipe;
-      if (this.s >= p.maxS || this.s <= p.minS) {
-        const node = this.s >= p.maxS ? p.B : p.A;
+      const stop = (n: any) => (n.type === "p" ? M.pillarStop : 0);
+      const atB = this.dir > 0 && this.s >= p.maxS - stop(p.B);
+      if (atB || (this.dir < 0 && this.s <= p.minS + stop(p.A))) {
+        const node = atB ? p.B : p.A;
         // Never onto the entry and exit pipes (they reach over the platforms), never across gaps.
         const ways = node.pipes.filter((q: any) => q !== p && net.other(q, node).type !== "e");
         const next: any = ways.length ? ways[Math.floor(Math.random() * ways.length)] : p;
         this.pipe = next;
         this.dir = next.A === node ? 1 : -1;
-        this.s = this.dir > 0 ? next.minS : next.maxS;
+        if (next !== p) this.s = this.dir > 0 ? next.minS : next.maxS;
       }
       const at = net.pointAt(this.pipe, this.s) as Vec;
       this.x = at.x;
