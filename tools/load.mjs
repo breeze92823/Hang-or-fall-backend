@@ -36,12 +36,14 @@ let fixes = 0
 for (let i = 0; i < players; i++) {
   const room = await new Client(`ws://localhost:${port}`).joinOrCreate('hall', { name: `Bot ${i}` })
   room.reconnection.enabled = false
-  room.onMessage('*', (t) => { if (t === 'fix') fixes++ })
+  const bot = { room, x: 0, z: 14, phase: 'walk', seg: (i * 5) % 20, k: 0 }
+  // Like a browser: start on the spot the server gave.
+  room.onMessage('*', (t, m) => { if (t === 'fix') fixes++; if (t === 'run') { bot.x = m.at[0]; bot.z = m.at[1] } })
   const ws = room.connection.transport.ws
   ws.addEventListener('message', (e) => { down += e.data.byteLength ?? e.data.length ?? 0; patches++ })
   const send = ws.send.bind(ws)
   ws.send = (d) => { up += d.byteLength ?? d.length; send(d) }
-  bots.push({ room, z: 14, phase: 'walk', seg: (i * 5) % 20, k: 0 })
+  bots.push(bot)
 }
 const rooms = new Set(bots.map((b) => b.room.roomId)).size
 // Walk in from the starting room, then climb along the route.
@@ -49,8 +51,8 @@ const dt = 1 / POSE_HZ
 const step = (b) => {
   if (b.phase === 'walk') {
     b.z -= 5 * dt
-    b.room.send('p', packPose({ x: (b.seg % 5) - 2, y: 0, z: b.z }, Math.PI, ST.ground, 5))
-    if (b.z < hall.z0 - 7) (b.phase = 'side'), (b.at = { x: (b.seg % 5) - 2, y: 0, z: b.z }), (b.seg = 0)
+    b.room.send('p', packPose({ x: (b.x -= Math.sign(b.x - ((b.seg % 5) - 2)) * Math.min(0.2, Math.abs(b.x - ((b.seg % 5) - 2)))), y: 0, z: b.z }, Math.PI, ST.ground, 5))
+    if (b.z < hall.z0 - 7) (b.phase = 'side'), (b.at = { x: b.x, y: 0, z: b.z }), (b.seg = 0)
     return
   }
   if (b.phase === 'side' || b.phase === 'jump') {
